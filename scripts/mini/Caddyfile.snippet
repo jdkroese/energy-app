@@ -1,0 +1,49 @@
+# --- ENERGY / HOME (energy-app, scripts/mini/Caddyfile.snippet) ---
+# home.hirobo.nl (and the legacy energy.hirobo.nl): the Home SPA built by deploy.yml
+# into ~/sites/energy/apps/web/dist, plus the energy API on 127.0.0.1:3002.
+# cloudflared sends both hostnames to :8080.
+#
+# This is the energy block of the mini's shared /opt/homebrew/etc/Caddyfile, which
+# also serves other sites: keep the two copies identical. deploy.yml does NOT
+# install it. To change it, on the mini:
+#   sudo cp /opt/homebrew/etc/Caddyfile /opt/homebrew/etc/Caddyfile.bak-energy-$(date +%Y%m%d-%H%M%S)
+#   (edit only the :8080 block)
+#   caddy validate --config /opt/homebrew/etc/Caddyfile --adapter caddyfile
+#   sudo launchctl kickstart -k system/homebrew.mxcl.caddy
+# The global options set `admin off`, so `caddy reload` cannot work: the kickstart
+# restarts Caddy, which briefly drops every site it serves.
+:8080 {
+	encode gzip
+	@energy_redirect {
+		host energy.hirobo.nl
+		not path /api/* /.well-known/*
+	}
+	redir @energy_redirect https://home.hirobo.nl{uri} permanent
+	handle /api/* {
+		reverse_proxy 127.0.0.1:3002
+	}
+	handle {
+		# Vite puts a content hash in every file name under /assets/, so those files
+		# never change and can be cached for a year. Everything else (index.html and
+		# the SPA routes that fall back to it, sw.js, manifest.webmanifest,
+		# offline.html, icons) must be revalidated on every load. Otherwise the
+		# browser keeps the old index.html after a deploy until a hard refresh.
+		# The `file` check matters because each deploy deletes the old chunks:
+		# try_files answers a request for one with index.html, which must not be
+		# cached as immutable under that chunk's name.
+		@hashed_asset {
+			path /assets/*
+			file
+		}
+		header @hashed_asset Cache-Control "public, max-age=31536000, immutable"
+		@revalidate not {
+			path /assets/*
+			file
+		}
+		header @revalidate Cache-Control "no-cache"
+		root * /Users/joris/sites/energy/apps/web/dist
+		try_files {path} /index.html
+		file_server
+	}
+}
+# --- end ENERGY / HOME ---
