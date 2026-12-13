@@ -79,8 +79,19 @@ export function specScale(spec: TuyaSpec | null | undefined, dp: string): number
 // raw / (V x A) ~ 10 => deci-watts, ~ 1 => watts. The decided scale is remembered per device
 // so low-current readings (where V x A is too small to judge) reuse it. With no evidence at
 // all we keep the legacy heuristic (raw > 100000 => deci-watts) so other devices are unchanged.
+// The DPs of one status snapshot can briefly disagree (power already updated, current not yet,
+// as a load switches), so a remembered scale only flips after POWER_SCALE_FLIP_AFTER
+// consecutive readings that contradict it — a device never really changes units.
 
-const powerScaleMemo = new Map<string, 0 | 1>();
+const POWER_SCALE_FLIP_AFTER = 3;
+const powerScaleMemo = new Map<string, { scale: 0 | 1; against: number }>();
+
+function notePowerScale(id: string, seen: 0 | 1): void {
+  const m = powerScaleMemo.get(id);
+  if (!m) powerScaleMemo.set(id, { scale: seen, against: 0 });
+  else if (m.scale === seen) m.against = 0;
+  else if (++m.against >= POWER_SCALE_FLIP_AFTER) powerScaleMemo.set(id, { scale: seen, against: 0 });
+}
 
 /** Test hook: forget remembered per-device power scales. */
 export function __resetPowerScaleMemoForTest(): void {
@@ -112,12 +123,12 @@ export function breakerPowerW(d: TuyaDevice, spec?: TuyaSpec | null): number | n
     const amps = (cScale !== undefined ? cRaw / 10 ** cScale : cRaw) / 1000;
     if (volts >= 100 && amps >= 0.2) {
       const ratio = raw / (volts * amps);
-      if (ratio > 2.5) powerScaleMemo.set(d.id, 1);
-      else if (ratio < 1.6) powerScaleMemo.set(d.id, 0);
+      if (ratio > 2.5) notePowerScale(d.id, 1);
+      else if (ratio < 1.6) notePowerScale(d.id, 0);
     }
   }
   const memo = powerScaleMemo.get(d.id);
-  if (memo !== undefined) return round(raw / 10 ** memo);
+  if (memo !== undefined) return round(raw / 10 ** memo.scale);
   return round(raw > 100000 ? raw / 10 : raw);
 }
 

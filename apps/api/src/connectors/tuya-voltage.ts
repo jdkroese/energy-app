@@ -32,7 +32,6 @@ export interface BreakerReading {
 
 const VOLTAGE_DP = 'cur_voltage';
 const CURRENT_DP = 'cur_current';
-const POWER_DP = 'cur_power';
 
 /** Tuya categories that are metering circuit breakers / energy meters. */
 const BREAKER_CATEGORIES = new Set(['tdq', 'zndb', 'dlq']);
@@ -63,10 +62,9 @@ function isCandidate(d: TuyaDevice): boolean {
  * falling back to a deci-unit heuristic when the spec omits scale — mirrors the generic
  * `readLiveValue` measure branch so the KPI and the breaker-card gauges agree.
  */
-function scaled(raw: number, scale: number | undefined, kind: 'V' | 'mA' | 'W'): number {
+function scaled(raw: number, scale: number | undefined, kind: 'V' | 'mA'): number {
   if (scale !== undefined) return raw / 10 ** scale;
   if (kind === 'V' && Math.abs(raw) > 1000) return raw / 10; // deci-volts
-  if (kind === 'W' && Math.abs(raw) > 100000) return raw / 10; // deci-watts
   return raw;
 }
 

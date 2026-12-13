@@ -48,6 +48,16 @@ test('decided scale is remembered per device', () => {
   assert.equal(breakerPowerW(breaker('y', 300, 2162, 50)), 300);
 });
 
+test('a remembered scale survives one contradicting reading, flips after three', () => {
+  assert.equal(breakerPowerW(breaker('z', 23791, 2162, 10984)), 2379.1); // deci decided
+  // Load switching off: power already low, current still stale-high → looks like watts.
+  assert.equal(breakerPowerW(breaker('z', 500, 2162, 10000)), 50);
+  assert.equal(breakerPowerW(breaker('z', 23791, 2162, 10984)), 2379.1); // agreeing reading resets the count
+  assert.equal(breakerPowerW(breaker('z', 500, 2162, 10000)), 50);
+  assert.equal(breakerPowerW(breaker('z', 500, 2162, 10000)), 50);
+  assert.equal(breakerPowerW(breaker('z', 500, 2162, 10000)), 500); // third in a row → watts
+});
+
 test('numeric strings accepted; missing or non-numeric power is null', () => {
   assert.equal(breakerPowerW(breaker('a', '23791', '2162', '10984')), 2379.1);
   assert.equal(breakerPowerW(breaker('a', undefined, 2162, 100)), null);
