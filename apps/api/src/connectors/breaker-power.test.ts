@@ -44,8 +44,16 @@ test('no spec, no V/A: legacy heuristic', () => {
 
 test('decided scale is remembered per device', () => {
   assert.equal(breakerPowerW(breaker('x', 23791, 2162, 10984)), 2379.1);
-  assert.equal(breakerPowerW(breaker('x', 300, 2162, 50)), 30);
-  assert.equal(breakerPowerW(breaker('y', 300, 2162, 50)), 300);
+  assert.equal(breakerPowerW(breaker('x', 300, 2162, 30)), 30);
+  assert.equal(breakerPowerW(breaker('y', 300, 2162, 30)), 300); // 30 mA: too little to judge
+});
+
+test('near-idle current still proves deci-watts, but never decides watts', () => {
+  // Live case: an idle breaker at 66 mA, raw 72 vs V x A ~14.9 VA → 7.2 W, not 72 W.
+  assert.equal(breakerPowerW(breaker('idle', 72, 2260, 66)), 7.2);
+  // A low ratio at 0.1 A is not taken as "watts": no memo, legacy reading.
+  assert.equal(breakerPowerW(breaker('w', 15, 2300, 100)), 15);
+  assert.equal(breakerPowerW(breaker('w', 23791, 2162, 10984)), 2379.1); // first real evidence decides
 });
 
 test('a remembered scale survives one contradicting reading, flips after three', () => {

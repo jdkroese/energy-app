@@ -121,10 +121,13 @@ export function breakerPowerW(d: TuyaDevice, spec?: TuyaSpec | null): number | n
     const cScale = specScale(spec, 'cur_current');
     const volts = vScale !== undefined ? vRaw / 10 ** vScale : vRaw > 1000 ? vRaw / 10 : vRaw;
     const amps = (cScale !== undefined ? cRaw / 10 ** cScale : cRaw) / 1000;
-    if (volts >= 100 && amps >= 0.2) {
+    if (volts >= 100 && amps >= 0.05) {
       const ratio = raw / (volts * amps);
+      // Real power can never exceed V x A, so a raw value well above it PROVES deci-watts even at
+      // a near-idle current. "Watts" is only suggested by a low ratio (a deci reading with a very
+      // low power factor looks the same), so that verdict waits for a meaningful current.
       if (ratio > 2.5) notePowerScale(d.id, 1);
-      else if (ratio < 1.6) notePowerScale(d.id, 0);
+      else if (ratio < 1.6 && amps >= 0.2) notePowerScale(d.id, 0);
     }
   }
   const memo = powerScaleMemo.get(d.id);
