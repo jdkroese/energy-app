@@ -25,13 +25,11 @@
 import * as store from '../store';
 import * as tuya from '../connectors/tuya';
 import { deriveCapabilities, applyOverrides, type Capability } from '../connectors/tuya-inference';
-import { buildGenericCommands } from '../connectors/tuya-generic';
+import { buildGenericCommands, breakerPowerW } from '../connectors/tuya-generic';
 import type { TuyaDevice, TuyaSpec } from '../connectors/tuya';
 import type { RichClimateSnapshot } from './climate-snapshot';
 import { logEvAction } from './log-adapters';
-
-/** EMA smoothing for the learned draw (0..1). 0.2 = ~10-sample memory, robust to a noisy read. */
-const LEARN_ALPHA = 0.2;
+import { sanitizeLearnedDraw, nextLearnedDraw } from './ev-draw';
 
 /** DP codes that are a primary power switch (prefer these for the on/off lever). Mirrors the
  *  device-schedule coordinator's set so we drive the same relay it does. */
@@ -46,19 +44,6 @@ function powerCapOf(caps: Capability[]): Capability | null {
     caps.find((c) => c.kind === 'switch') ??
     null
   );
-}
-
-function statusNum(d: TuyaDevice, code: string): number | null {
-  const item = d.status.find((s) => s.code === code);
-  if (!item) return null;
-  const n = typeof item.value === 'number' ? item.value : Number(item.value);
-  return Number.isFinite(n) ? n : null;
-}
-
-/** Scale a raw cur_power reading → W (same deci-unit heuristic as breaker-metering/tuya-voltage). */
-function powerToWatts(raw: number | null): number | null {
-  if (raw === null) return null;
-  return Math.round((raw > 100000 ? raw / 10 : raw) * 10) / 10;
 }
 
 /** The current on/off state of the breaker's power switch (false when unknown). */
@@ -191,18 +176,26 @@ async function evaluateOne(
   const now = Date.now();
 
   const isOn = powerStateOf(d, powerCap);
-  const measuredW = powerToWatts(statusNum(d, 'cur_power'));
-  const learnedDrawW = typeof settings.learnedDrawW === 'number' ? settings.learnedDrawW : tun.estimateW;
+  const measuredW = breakerPowerW(d, spec);
+
+  // Repair a previously mis-learned draw (e.g. deci-watts read as watts), then auto-learn.
+  const sane = sanitizeLearnedDraw(settings.learnedDrawW, tun.estimateW);
+  if (sane.reset) {
+    logEv(d.id, null, 'EV solar/P3', `learned draw ${settings.learnedDrawW} W was implausible — reset to ${tun.estimateW} W`);
+    store.update((s) => {
+      const ds = s.deviceSettings[d.id] ?? {};
+      s.deviceSettings[d.id] = { ...ds, learnedDrawW: sane.drawW };
+    });
+  }
+  const learnedDrawW = sane.drawW;
 
   // ---- Auto-learn the draw (EMA of measured power while on, above the learn floor). -------
-  if (isOn && measuredW != null && measuredW > tun.learnFloorW) {
-    const next = Math.round(LEARN_ALPHA * measuredW + (1 - LEARN_ALPHA) * learnedDrawW);
-    if (next !== learnedDrawW) {
-      store.update((s) => {
-        const ds = s.deviceSettings[d.id] ?? {};
-        s.deviceSettings[d.id] = { ...ds, learnedDrawW: next };
-      });
-    }
+  const next = nextLearnedDraw(learnedDrawW, measuredW, isOn, tun.learnFloorW);
+  if (next !== learnedDrawW) {
+    store.update((s) => {
+      const ds = s.deviceSettings[d.id] ?? {};
+      s.deviceSettings[d.id] = { ...ds, learnedDrawW: next };
+    });
   }
   // Use the freshly-updated learned draw for this tick's thresholds.
   const draw = typeof store.get().deviceSettings[d.id]?.learnedDrawW === 'number'

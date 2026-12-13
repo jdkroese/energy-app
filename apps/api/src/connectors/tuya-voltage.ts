@@ -18,7 +18,7 @@
 
 import * as tuya from './tuya';
 import type { TuyaDevice, TuyaSpec } from './tuya';
-import { specScale } from './tuya-generic';
+import { specScale, breakerPowerW } from './tuya-generic';
 import * as store from '../store';
 
 /** Live electrical reading from the monitored breaker. */
@@ -32,7 +32,6 @@ export interface BreakerReading {
 
 const VOLTAGE_DP = 'cur_voltage';
 const CURRENT_DP = 'cur_current';
-const POWER_DP = 'cur_power';
 
 /** Tuya categories that are metering circuit breakers / energy meters. */
 const BREAKER_CATEGORIES = new Set(['tdq', 'zndb', 'dlq']);
@@ -63,10 +62,9 @@ function isCandidate(d: TuyaDevice): boolean {
  * falling back to a deci-unit heuristic when the spec omits scale — mirrors the generic
  * `readLiveValue` measure branch so the KPI and the breaker-card gauges agree.
  */
-function scaled(raw: number, scale: number | undefined, kind: 'V' | 'mA' | 'W'): number {
+function scaled(raw: number, scale: number | undefined, kind: 'V' | 'mA'): number {
   if (scale !== undefined) return raw / 10 ** scale;
   if (kind === 'V' && Math.abs(raw) > 1000) return raw / 10; // deci-volts
-  if (kind === 'W' && Math.abs(raw) > 100000) return raw / 10; // deci-watts
   return raw;
 }
 
@@ -98,7 +96,6 @@ function pickBreaker(all: TuyaDevice[]): TuyaDevice | null {
 function read(d: TuyaDevice, spec: TuyaSpec | null): BreakerReading {
   const vRaw = statusNum(d, VOLTAGE_DP) ?? 0;
   const cRaw = statusNum(d, CURRENT_DP) ?? 0; // milliamps (after scale)
-  const pRaw = statusNum(d, POWER_DP) ?? 0;
   const cfgName = store.get().deviceOnboarding.configured[d.id]?.name;
   const currentMa = scaled(cRaw, specScale(spec, CURRENT_DP), 'mA');
   return {
@@ -106,7 +103,7 @@ function read(d: TuyaDevice, spec: TuyaSpec | null): BreakerReading {
     name: cfgName ?? d.name,
     voltageV: Math.round(scaled(vRaw, specScale(spec, VOLTAGE_DP), 'V')),
     currentA: Math.round((currentMa / 1000) * 10) / 10, // mA → A, 1dp
-    powerW: Math.round(scaled(pRaw, specScale(spec, POWER_DP), 'W')),
+    powerW: Math.round(breakerPowerW(d, spec) ?? 0),
   };
 }
 

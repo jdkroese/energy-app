@@ -15,6 +15,7 @@
 
 import * as tuya from '../connectors/tuya';
 import type { TuyaDevice, TuyaSpec } from '../connectors/tuya';
+import { breakerPowerW } from '../connectors/tuya-generic';
 import * as store from '../store';
 import { TZ } from '../tariff';
 import { db, isMeteringEnabled, getMeta, setMeta, type MeteringDb } from '../db/sqlite';
@@ -112,10 +113,6 @@ function toVolts(raw: number | null): number | null {
   if (raw === null) return null;
   return Math.round((raw > 1000 ? raw / 10 : raw) * 10) / 10;
 }
-function toWatts(raw: number | null): number | null {
-  if (raw === null) return null;
-  return Math.round((raw > 100000 ? raw / 10 : raw) * 10) / 10;
-}
 function toAmps(raw: number | null): number | null {
   if (raw === null) return null;
   return Math.round((raw / 1000) * 100) / 100; // mA → A
@@ -179,7 +176,7 @@ function computeRow(d: TuyaDevice, ts: number): RawRow | null {
   const src = resolveSource(d);
   if (src.kind === 'none') return null; // non-metering → not logged
 
-  const powerW = toWatts(statusNum(d, POWER_DP));
+  const powerW = breakerPowerW(d, null);
   const voltageV = toVolts(statusNum(d, VOLTAGE_DP));
   const currentA = toAmps(statusNum(d, CURRENT_DP));
 

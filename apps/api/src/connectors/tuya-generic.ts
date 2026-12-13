@@ -71,6 +71,67 @@ export function specScale(spec: TuyaSpec | null | undefined, dp: string): number
   return v && typeof v.scale === 'number' && Number.isFinite(v.scale) ? v.scale : undefined;
 }
 
+// ---- Breaker power (cur_power) ------------------------------------------------------
+// Tuya metering breakers (category `dlq`) report cur_power in DECI-watts (spec scale 1),
+// cur_voltage in deci-volts and cur_current in mA: raw 23791 / 10984 mA / ~2162 => ~2379 W.
+// The spec comes from a cloud call that is often unavailable (zero-routine-cloud), so the
+// fallback must be right without it: cross-check raw power against the same device's V x A.
+// raw / (V x A) ~ 10 => deci-watts, ~ 1 => watts. The decided scale is remembered per device
+// so low-current readings (where V x A is too small to judge) reuse it. With no evidence at
+// all we keep the legacy heuristic (raw > 100000 => deci-watts) so other devices are unchanged.
+// The DPs of one status snapshot can briefly disagree (power already updated, current not yet,
+// as a load switches), so a remembered scale only flips after POWER_SCALE_FLIP_AFTER
+// consecutive readings that contradict it — a device never really changes units.
+
+const POWER_SCALE_FLIP_AFTER = 3;
+const powerScaleMemo = new Map<string, { scale: 0 | 1; against: number }>();
+
+function notePowerScale(id: string, seen: 0 | 1): void {
+  const m = powerScaleMemo.get(id);
+  if (!m) powerScaleMemo.set(id, { scale: seen, against: 0 });
+  else if (m.scale === seen) m.against = 0;
+  else if (++m.against >= POWER_SCALE_FLIP_AFTER) powerScaleMemo.set(id, { scale: seen, against: 0 });
+}
+
+/** Test hook: forget remembered per-device power scales. */
+export function __resetPowerScaleMemoForTest(): void {
+  powerScaleMemo.clear();
+}
+
+function statusNumber(d: TuyaDevice, code: string): number | null {
+  const item = d.status.find((s) => s.code === code);
+  if (!item) return null;
+  const n = typeof item.value === 'number' ? item.value : Number(item.value);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** Real power (W, 0.1 resolution) from a breaker's `cur_power`; null when missing/non-numeric. */
+export function breakerPowerW(d: TuyaDevice, spec?: TuyaSpec | null): number | null {
+  const raw = statusNumber(d, 'cur_power');
+  if (raw === null) return null;
+  const round = (w: number): number => Math.round(w * 10) / 10;
+
+  const scale = specScale(spec, 'cur_power');
+  if (scale !== undefined) return round(raw / 10 ** scale);
+
+  const vRaw = statusNumber(d, 'cur_voltage');
+  const cRaw = statusNumber(d, 'cur_current');
+  if (vRaw !== null && cRaw !== null && raw > 0) {
+    const vScale = specScale(spec, 'cur_voltage');
+    const cScale = specScale(spec, 'cur_current');
+    const volts = vScale !== undefined ? vRaw / 10 ** vScale : vRaw > 1000 ? vRaw / 10 : vRaw;
+    const amps = (cScale !== undefined ? cRaw / 10 ** cScale : cRaw) / 1000;
+    if (volts >= 100 && amps >= 0.2) {
+      const ratio = raw / (volts * amps);
+      if (ratio > 2.5) notePowerScale(d.id, 1);
+      else if (ratio < 1.6) notePowerScale(d.id, 0);
+    }
+  }
+  const memo = powerScaleMemo.get(d.id);
+  if (memo !== undefined) return round(raw / 10 ** memo.scale);
+  return round(raw > 100000 ? raw / 10 : raw);
+}
+
 export interface GenericCommandInput {
   dp: string;
   kind: CapabilityKind;
@@ -175,6 +236,7 @@ export function readLiveValue(d: TuyaDevice, cap: Capability, spec?: TuyaSpec | 
     // but pass a genuine non-numeric blob (e.g. a packed `phase_a` string) through.
     const num = typeof raw === 'number' ? raw : Number(raw);
     if (!Number.isFinite(num)) return raw;
+    if (cap.dp === 'cur_power') return breakerPowerW(d, spec);
     const scale = specScale(spec, cap.dp);
     let scaled: number;
     if (scale !== undefined) {
