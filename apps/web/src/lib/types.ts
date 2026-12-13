@@ -1697,14 +1697,58 @@ export interface TuyaIntegrationStatus {
   fleetManual?: boolean;
 }
 
-/** POST /api/integrations/tuya/sync — docs/51 Change 1's "Sync from Tuya cloud" button: one
- *  explicit cloud fleet refresh. */
-export interface TuyaFleetSyncResult {
+/** POST /api/integrations/tuya/sync — docs/54 "Sync devices". Always HTTP 200: a dead cloud is
+ *  reported in `cloud.error`, never thrown. Never carries a local_key. */
+export interface TuyaSyncNamed {
+  id: string;
+  name: string;
+}
+export interface TuyaSyncReport {
   ts: string;
-  devices: number;
-  /** Cloud device ids the local registry doesn't know about yet — still need the harvest ops
-   *  flow (key capture) before they can go local. */
-  newIds: string[];
+  cloud:
+    | {
+        ok: true;
+        devices: number;
+        added: TuyaSyncNamed[];
+        keyRotated: TuyaSyncNamed[];
+        renamed: number;
+        missingFromCloud: TuyaSyncNamed[];
+      }
+    | { ok: false; error: string };
+  lan: {
+    located: Array<{
+      id: string;
+      name: string;
+      lanIp: string;
+      version: string;
+      previousIp: string;
+      how: "new" | "moved" | "new-key";
+    }>;
+    unresolved: Array<{ id: string; name: string; reason: "not-found" | "no-key" }>;
+    scanned: number;
+    ms: number;
+  };
+  dpMaps: { captured: TuyaSyncNamed[]; failed: TuyaSyncNamed[] } | null;
+}
+
+/** Per-device local working state (docs/54 Change 5), derived server-side. */
+export type TuyaLocalDeviceState =
+  | "ok"
+  | "no-key"
+  | "no-lan-ip"
+  | "not-answering"
+  | "no-dp-map"
+  | "sub"
+  | "cloud-only"
+  | "unsupported-version";
+
+export interface TuyaLocalDevice {
+  id: string;
+  name: string;
+  category: string;
+  lanIp: string;
+  version: string;
+  state: TuyaLocalDeviceState;
 }
 
 /** GET/PUT /api/integrations/tuya/local — LOCAL (LAN) control diagnostics + the reversible
@@ -1724,6 +1768,8 @@ export interface TuyaLocalStatus {
     dpMapsCaptured: number;
   };
   v35SightingsUncorrelated: string[];
+  /** docs/54 Change 5 — per-device state feeding the "Needs attention" list. */
+  devices?: TuyaLocalDevice[];
 }
 
 /** POST /api/integrations/tuya/local/capture-dpmaps — docs/49 Change 4 one-shot capture. */

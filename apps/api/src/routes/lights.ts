@@ -304,13 +304,13 @@ export function setTuyaFleetManual(enabledRaw: unknown): unknown {
   return getTuyaIntegration();
 }
 
-/** POST /api/integrations/tuya/sync — docs/51 Change 1's "Sync from Tuya cloud" button: the
- *  ONLY routine cloud fleet call once fleetManual is ON. Admin-gated at the route (index.ts).
- *  Note: this only refreshes cloud-known identity/status — fully LAN-enabling a brand-new
- *  device (`newIds` in the result) still needs the existing harvest ops flow (key capture). */
+/** POST /api/integrations/tuya/sync — docs/54 "Sync devices": one press merges new devices + rotated
+ *  keys from the cloud into the LAN registry (best effort), finds unlocated/moved devices on the
+ *  LAN, saves missing control maps and refreshes the fleet. Admin-gated at the route (index.ts).
+ *  ALWAYS returns a 200 report — a dead cloud (e.g. expired subscription) is a line in it, never a
+ *  thrown 502 (Cloudflare would replace that with its own HTML page). */
 export async function syncTuyaFleet(): Promise<unknown> {
-  if (!tuya.isConfigured()) throw badInput('Tuya not connected');
-  return tuya.syncFleetFromCloud();
+  return tuya.syncDevices();
 }
 
 // ---- Scenes -----------------------------------------------------------------

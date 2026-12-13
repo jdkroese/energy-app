@@ -154,12 +154,16 @@ function canonicalQuery(path: string): string {
 // (forwards to Push/WA/Email) and a cleared event when service returns.
 
 const QUOTA_EXHAUSTED_CODE = 28841004;
+// docs/54: "IoT Core service subscription has expired" — same blackout, same cool-off.
+const SUBSCRIPTION_EXPIRED_CODE = 28841002;
 const QUOTA_PROBE_MS = 60_000;
 let quotaBlockedUntil = 0;
 let quotaOutage = false;
+let outageKind: 'quota' | 'expired' = 'quota';
 
-function noteQuotaExhausted(msg: string): void {
+function noteQuotaExhausted(msg: string, kind: 'quota' | 'expired' = 'quota'): void {
   quotaBlockedUntil = Date.now() + QUOTA_PROBE_MS;
+  outageKind = kind;
   if (quotaOutage) return;
   quotaOutage = true;
   logEvent({
@@ -167,7 +171,10 @@ function noteQuotaExhausted(msg: string): void {
     category: 'connectivity',
     severity: 'high',
     state: 'active',
-    summary: 'Tuya API quota exhausted — all Tuya devices unavailable until the IoT Core plan is renewed/extended',
+    summary:
+      kind === 'expired'
+        ? 'Tuya cloud subscription expired — Tuya cloud calls fail until the IoT Core trial is extended'
+        : 'Tuya API quota exhausted — all Tuya devices unavailable until the IoT Core plan is renewed/extended',
     trigger: { source: 'health-probe', detail: msg },
   });
 }
@@ -193,7 +200,11 @@ async function request<T>(
   retry = true,
 ): Promise<T> {
   if (Date.now() < quotaBlockedUntil) {
-    throw new Error('Tuya API quota exhausted (cooling off; renew the IoT Core plan in the Tuya console)');
+    throw new Error(
+      outageKind === 'expired'
+        ? 'Tuya cloud subscription expired (cooling off; extend the IoT Core trial in the Tuya console)'
+        : 'Tuya API quota exhausted (cooling off; renew the IoT Core plan in the Tuya console)',
+    );
   }
   const c = mustCreds();
   const token = await getToken(c);
@@ -229,6 +240,7 @@ async function request<T>(
       return request<T>(method, path, body, false);
     }
     if (json.code === QUOTA_EXHAUSTED_CODE) noteQuotaExhausted(`${path}: ${json.msg ?? ''}`);
+    else if (json.code === SUBSCRIPTION_EXPIRED_CODE) noteQuotaExhausted(`${path}: ${json.msg ?? ''}`, 'expired');
     throw new Error(`Tuya ${path} failed: ${json.msg ?? 'error'} (code ${json.code ?? '?'})`);
   }
   noteQuotaRecovered();
@@ -262,6 +274,10 @@ interface TuyaRawDevice {
   online?: boolean;
   status?: TuyaStatusItem[];
   local_key?: string;
+  // docs/54: identity fields the Sync merge folds into the LAN registry.
+  ip?: string;
+  sub?: boolean;
+  product_id?: string;
 }
 
 function normalizeRaw(d: TuyaRawDevice): TuyaDevice {
@@ -323,11 +339,11 @@ export function isKnownExcludedId(id: string): boolean {
 }
 
 /**
- * Enumerate every device linked to the connected Cloud project's app account,
- * paginated. Status is returned inline, so this doubles as a fleet read.
+ * Raw paged listing of every device linked to the connected Cloud project's app account
+ * (docs/54 — the Sync merge needs the untouched records: key, ip, product_id, sub).
  */
-async function listDevices(): Promise<TuyaDevice[]> {
-  const out: TuyaDevice[] = [];
+export async function listRawDevices(): Promise<TuyaRawDevice[]> {
+  const out: TuyaRawDevice[] = [];
   let lastRowKey = '';
   // Bounded loop — a home has tens of devices, not thousands.
   for (let page = 0; page < 20; page++) {
@@ -336,10 +352,19 @@ async function listDevices(): Promise<TuyaDevice[]> {
       'GET',
       `/v1.0/iot-01/associated-users/devices${q}`,
     );
-    for (const d of r.devices ?? []) out.push(normalizeRaw(d));
+    for (const d of r.devices ?? []) out.push(d);
     if (!r.has_more || !r.last_row_key) break;
     lastRowKey = r.last_row_key;
   }
+  return out;
+}
+
+/**
+ * Enumerate every device linked to the connected Cloud project's app account,
+ * paginated. Status is returned inline, so this doubles as a fleet read.
+ */
+async function listDevices(): Promise<TuyaDevice[]> {
+  const out = (await listRawDevices()).map(normalizeRaw);
   const supplemented = await supplementDroppedDevices(out);
   return dropSubAndGateway(supplemented);
 }
@@ -589,6 +614,172 @@ export async function syncFleetFromCloud(): Promise<FleetSyncResult> {
   const known = new Set(tuyaLocal.listRegistry().map((e) => e.id));
   const newIds = fresh.map((d) => d.id).filter((id) => !known.has(id));
   return { ts: new Date().toISOString(), devices: fresh.length, newIds };
+}
+
+// ---- Sync devices (docs/54) -----------------------------------------------------------------
+// ONE press of "Sync devices" does the whole job in-process: (1) best-effort cloud merge of keys +
+// new devices into the LAN registry, (2) LAN search for unlocated/lost devices (runs even when the
+// cloud is dead), (3) control maps for any device lacking one, (4) fleet cache refresh. It always
+// returns a report — a dead cloud is a line in the report, never a thrown 502.
+
+export interface TuyaSyncNamed {
+  id: string;
+  name: string;
+}
+
+export interface TuyaSyncReport {
+  ts: string;
+  cloud:
+    | {
+        ok: true;
+        devices: number;
+        added: TuyaSyncNamed[];
+        keyRotated: TuyaSyncNamed[];
+        renamed: number;
+        missingFromCloud: TuyaSyncNamed[];
+      }
+    | { ok: false; error: string };
+  lan: { located: tuyaLocal.LocatedDevice[]; unresolved: tuyaLocal.UnresolvedDevice[]; scanned: number; ms: number };
+  dpMaps: { captured: TuyaSyncNamed[]; failed: TuyaSyncNamed[] } | null;
+}
+
+/** Plain-language text for a cloud failure (never the raw Tuya JSON). Exported for tests. */
+export function friendlyCloudError(e: unknown): string {
+  const msg = e instanceof Error ? e.message : String(e);
+  if (msg.includes(`code ${SUBSCRIPTION_EXPIRED_CODE}`) || /subscription expired/i.test(msg)) {
+    return 'Tuya cloud subscription expired — extend the IoT Core trial (Tuya IoT console → Cloud → Cloud Services → IoT Core)';
+  }
+  if (msg.includes(`code ${QUOTA_EXHAUSTED_CODE}`) || /quota exhausted/i.test(msg)) {
+    return 'Tuya cloud quota exhausted — renew or extend the IoT Core plan in the Tuya console, or wait for the monthly reset';
+  }
+  return msg;
+}
+
+export interface TuyaSyncDeps {
+  /** Raw cloud listing; defaults to the real paged call. */
+  listRaw?: () => Promise<TuyaRawDevice[]>;
+  /** LAN step; defaults to tuya-local's locateOnLan. */
+  locate?: (opts: tuyaLocal.LocateOptions) => Promise<tuyaLocal.LocateReport>;
+  /** Control-map fetch; defaults to dpMapsFor. */
+  dpMaps?: (id: string) => Promise<unknown>;
+  /** Override isConfigured() (tests). */
+  configured?: boolean;
+}
+
+export async function syncDevices(deps: TuyaSyncDeps = {}): Promise<TuyaSyncReport> {
+  const started = Date.now();
+  let cloud: TuyaSyncReport['cloud'];
+  const rotatedIds: string[] = [];
+
+  // 1. Cloud step — best effort, never throws.
+  try {
+    if (!(deps.configured ?? isConfigured())) throw new Error('Tuya cloud is not connected — add your Cloud project in Settings');
+    // An explicit user action is itself the recovery probe: don't make it wait out the cool-off.
+    quotaBlockedUntil = 0;
+    const raw = await (deps.listRaw ?? listRawDevices)();
+    const up = tuyaLocal.upsertFromCloud(
+      raw.map((d) => ({
+        id: d.id,
+        name: d.name,
+        category: d.category,
+        ip: d.ip,
+        local_key: d.local_key,
+        sub: d.sub,
+        product_id: d.product_id,
+        online: d.online,
+      })),
+    );
+    for (const id of up.dpMapDropped) dpMapCache.delete(id);
+    for (const k of up.keyRotated) rotatedIds.push(k.id);
+    cloud = {
+      ok: true,
+      devices: raw.length,
+      added: up.added,
+      keyRotated: up.keyRotated,
+      renamed: up.renamed,
+      missingFromCloud: up.missingFromCloud,
+    };
+  } catch (e) {
+    cloud = { ok: false, error: friendlyCloudError(e) };
+  }
+
+  // 2. LAN step — always runs (zero cloud), unless local control is switched off.
+  let lan: TuyaSyncReport['lan'] = { located: [], unresolved: [], scanned: 0, ms: 0 };
+  if (tuyaLocal.isLocalEnabled() || deps.locate) {
+    try {
+      lan = await (deps.locate ?? tuyaLocal.locateOnLan)({ sweep: true, forceIds: rotatedIds });
+    } catch {
+      /* locateOnLan never throws; an injected one might */
+    }
+  }
+
+  // 3. Control maps — only worth trying when the cloud answered.
+  let dpMaps: TuyaSyncReport['dpMaps'] = null;
+  if (cloud.ok) {
+    const fetchMap = deps.dpMaps ?? dpMapsFor;
+    const need = tuyaLocal
+      .listRegistry()
+      .filter(
+        (e) =>
+          !e.sub &&
+          !EXCLUDED_GATEWAY_CATEGORIES.has(e.category) &&
+          e.localKey.length === 16 &&
+          tuyaLocal.getDpMap(e.id) === null,
+      );
+    const captured: TuyaSyncNamed[] = [];
+    const failed: TuyaSyncNamed[] = [];
+    await mapWithConcurrency(need, 4, async (e) => {
+      try {
+        await fetchMap(e.id);
+      } catch {
+        /* counted as failed below */
+      }
+      (tuyaLocal.getDpMap(e.id) !== null ? captured : failed).push({ id: e.id, name: e.name });
+    });
+    dpMaps = { captured, failed };
+  }
+
+  // 4. Show the newly working devices immediately.
+  invalidateFleet();
+
+  const report: TuyaSyncReport = { ts: new Date(started).toISOString(), cloud, lan, dpMaps };
+  logSyncSummary(report);
+  return report;
+}
+
+function logSyncSummary(r: TuyaSyncReport): void {
+  const parts: string[] = [];
+  if (r.cloud.ok) {
+    if (r.cloud.added.length) parts.push(`${r.cloud.added.length} added`);
+    if (r.cloud.keyRotated.length) parts.push(`${r.cloud.keyRotated.length} key refreshed`);
+  } else {
+    parts.push('cloud unavailable');
+  }
+  if (r.lan.located.length) parts.push(`${r.lan.located.length} found on LAN`);
+  if (r.lan.unresolved.length) parts.push(`${r.lan.unresolved.length} not found`);
+  if (r.dpMaps?.captured.length) parts.push(`${r.dpMaps.captured.length} control maps saved`);
+  if (!parts.length) parts.push('nothing to change');
+  try {
+    logEvent({
+      class: 'observation',
+      category: 'connectivity',
+      severity: r.lan.unresolved.length ? 'medium' : 'low',
+      summary: `Tuya sync: ${parts.join(', ')}`,
+      trigger: { source: 'user', detail: 'Settings → Tuya → Sync devices' },
+      noNotify: true,
+      data: {
+        cloudOk: r.cloud.ok,
+        cloudError: r.cloud.ok ? undefined : r.cloud.error,
+        added: r.cloud.ok ? r.cloud.added.map((d) => d.name) : [],
+        keyRotated: r.cloud.ok ? r.cloud.keyRotated.map((d) => d.name) : [],
+        located: r.lan.located.map((d) => `${d.name} @ ${d.lanIp}`),
+        unresolved: r.lan.unresolved.map((d) => `${d.name} (${d.reason})`),
+        scanned: r.lan.scanned,
+      },
+    });
+  } catch {
+    /* logging never blocks the report */
+  }
 }
 
 /**

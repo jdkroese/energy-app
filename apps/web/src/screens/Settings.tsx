@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useState, type CSSProperties, type ReactNode
 import { api, auth, ApiError } from '../lib/api';
 import { usePolling } from '../lib/usePolling';
 import { MOCK_SETTINGS } from '../lib/mock';
-import type { Channels, ChannelType, IntegrationsConfig, IntegrationStatus, KitchenIntelligence, MercadonaAccountStatus, MercadonaStatus, OtpChannel, ProbeResult, RainbirdIntegrationStatus, SettingsResponse, SessionsResponse, TuyaIntegrationStatus, TuyaLocalStatus, TuyaCaptureDpMapsResult, TuyaFleetSyncResult, SonosIntegrationStatus, SpotifyStatus, AlarmConfig, UserRole, AdminUser } from '../lib/types';
+import type { Channels, ChannelType, IntegrationsConfig, IntegrationStatus, KitchenIntelligence, MercadonaAccountStatus, MercadonaStatus, OtpChannel, ProbeResult, RainbirdIntegrationStatus, SettingsResponse, SessionsResponse, TuyaIntegrationStatus, TuyaLocalStatus, TuyaLocalDevice, TuyaLocalDeviceState, TuyaCaptureDpMapsResult, TuyaSyncReport, SonosIntegrationStatus, SpotifyStatus, AlarmConfig, UserRole, AdminUser } from '../lib/types';
 import { ALARM_BLINK_FLOOR_MS } from '../lib/types';
 import { Card, Icon, Eyebrow, Switch, Input, Button, Select, Badge, Slider, ScreenHeader } from '../components/ui';
 import { StaleBanner } from './_shared';
@@ -1530,6 +1530,126 @@ const TUYA_REGIONS = [
   { value: 'in', label: 'India (in)' },
 ];
 
+/* ---- docs/54: Sync devices result + persistent "Needs attention" list ---------------------------
+ * One responsive component for web AND mobile: plain wrapping flex rows (no horizontal overflow at
+ * 375px), device names truncate with an ellipsis, numerals in the mono face. */
+
+const TUYA_ROW: CSSProperties = { display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', columnGap: 10, rowGap: 2, minWidth: 0 };
+const TUYA_NAME: CSSProperties = {
+  flex: '1 1 140px', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--text-1)',
+};
+
+function TuyaListBlock({ title, tone, children }: { title: string; tone?: string; children: ReactNode }) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>
+      <div style={{ fontSize: 11, letterSpacing: 0.4, textTransform: 'uppercase', color: tone ? `var(--${tone})` : 'var(--text-3)' }}>{title}</div>
+      {children}
+    </div>
+  );
+}
+
+const TUYA_UNRESOLVED_TEXT: Record<'not-found' | 'no-key', string> = {
+  'not-found': 'No answer to its key — check power, or re-pair it in Smart Life and Sync again',
+  'no-key': 'No local key yet — needs the Tuya cloud (Sync again when it is back)',
+};
+
+function TuyaSyncResultBlock({ report }: { report: TuyaSyncReport }) {
+  const { cloud, lan, dpMaps } = report;
+  const mono: CSSProperties = { fontFamily: 'var(--font-mono)' };
+  const cloudParts = cloud.ok
+    ? [
+        `${cloud.devices} devices`,
+        ...(cloud.added.length ? [`${cloud.added.length} added`] : []),
+        ...(cloud.keyRotated.length ? [`${cloud.keyRotated.length} key refreshed`] : []),
+      ]
+    : [];
+  return (
+    <div
+      style={{
+        display: 'flex', flexDirection: 'column', gap: 10, padding: '10px 12px', minWidth: 0,
+        border: '1px solid var(--border-1)', borderRadius: 8, background: 'var(--surface-2)', fontSize: 12.5, lineHeight: 1.45,
+      }}
+    >
+      <div style={{ color: cloud.ok ? 'var(--success)' : 'var(--danger)', overflowWrap: 'anywhere' }}>
+        {cloud.ok ? (
+          <>Cloud: <span style={mono}>{cloudParts.join(' · ')}</span></>
+        ) : (
+          <>Cloud: {cloud.error}<span style={{ color: 'var(--text-2)' }}> — LAN search still ran</span></>
+        )}
+      </div>
+
+      {lan.located.length > 0 && (
+        <TuyaListBlock title="Found on your network">
+          {lan.located.map((d) => (
+            <div key={d.id} style={TUYA_ROW}>
+              <span style={TUYA_NAME} title={d.name}>{d.name}</span>
+              <span style={{ ...mono, color: 'var(--text-2)' }}>
+                {d.lanIp}
+                {d.how === 'moved' && d.previousIp && d.previousIp !== d.lanIp ? ` · moved from ${d.previousIp}` : ''}
+                {d.how === 'new-key' ? ' · new key' : ''}
+                {d.how === 'new' ? ' · new' : ''}
+              </span>
+            </div>
+          ))}
+        </TuyaListBlock>
+      )}
+
+      {dpMaps && dpMaps.captured.length > 0 && (
+        <div style={{ color: 'var(--text-2)' }}>
+          Control maps saved for <span style={mono}>{dpMaps.captured.length}</span> device{dpMaps.captured.length === 1 ? '' : 's'}
+        </div>
+      )}
+      {dpMaps && dpMaps.failed.length > 0 && (
+        <div style={{ color: 'var(--text-2)' }}>
+          No control map yet for <span style={mono}>{dpMaps.failed.length}</span> device{dpMaps.failed.length === 1 ? '' : 's'}
+        </div>
+      )}
+
+      {lan.unresolved.length > 0 && (
+        <TuyaListBlock title="Still not reachable" tone="danger">
+          {lan.unresolved.map((d) => (
+            <div key={d.id} style={TUYA_ROW}>
+              <span style={TUYA_NAME} title={d.name}>{d.name}</span>
+              <span style={{ color: 'var(--text-2)', flex: '1 1 220px', minWidth: 0 }}>{TUYA_UNRESOLVED_TEXT[d.reason]}</span>
+            </div>
+          ))}
+        </TuyaListBlock>
+      )}
+
+      <div style={{ fontSize: 11, color: 'var(--text-3)', ...mono }}>
+        {new Date(report.ts).toLocaleTimeString()} · {lan.scanned} addresses checked · {(lan.ms / 1000).toFixed(1)}s
+      </div>
+    </div>
+  );
+}
+
+const TUYA_STATE_TEXT: Partial<Record<TuyaLocalDeviceState, string>> = {
+  'no-lan-ip': 'No network address yet',
+  'not-answering': 'Not answering (key changed or powered off)',
+  'no-dp-map': 'No control map yet',
+  'no-key': 'No local key yet',
+  'unsupported-version': 'Unsupported protocol version',
+};
+
+/** Persistent list of devices that are not working locally. Hides sub-devices and gateways;
+ *  renders nothing when everything is fine. */
+function TuyaNeedsAttention({ devices }: { devices?: TuyaLocalDevice[] }) {
+  const bad = (devices ?? []).filter((d) => d.state !== 'ok' && d.state !== 'sub' && d.state !== 'cloud-only' && d.category !== 'wg2');
+  if (!bad.length) return null;
+  return (
+    <div style={{ padding: '10px 0', borderTop: '1px solid var(--border-1)', fontSize: 12.5, lineHeight: 1.45 }}>
+      <TuyaListBlock title={`Needs attention · ${bad.length}`} tone="danger">
+        {bad.map((d) => (
+          <div key={d.id} style={TUYA_ROW}>
+            <span style={TUYA_NAME} title={d.name}>{d.name}</span>
+            <span style={{ color: 'var(--text-2)', fontSize: 12 }}>{TUYA_STATE_TEXT[d.state] ?? d.state}</span>
+          </div>
+        ))}
+      </TuyaListBlock>
+    </div>
+  );
+}
+
 function TuyaConnection({ first, open, onToggle }: { first?: boolean; open: boolean; onToggle: () => void }) {
   const { user } = useAuth();
   const isAdmin = user?.role === 'admin';
@@ -1549,7 +1669,7 @@ function TuyaConnection({ first, open, onToggle }: { first?: boolean; open: bool
   // docs/51 Change 1 — manual (LAN-only) fleet: the toggle + explicit "Sync from Tuya cloud".
   const [fleetManualBusy, setFleetManualBusy] = useState(false);
   const [syncBusy, setSyncBusy] = useState(false);
-  const [syncResult, setSyncResult] = useState<TuyaFleetSyncResult | null>(null);
+  const [syncResult, setSyncResult] = useState<TuyaSyncReport | null>(null);
   const [syncErr, setSyncErr] = useState<string | null>(null);
 
   const load = async () => {
@@ -1596,12 +1716,14 @@ function TuyaConnection({ first, open, onToggle }: { first?: boolean; open: bool
     }
   };
 
-  // "Sync from Tuya cloud" — the ONLY routine cloud fleet call once fleet-manual is on.
+  // "Sync devices" (docs/54) — merges new devices + refreshed keys from the cloud (best effort),
+  // finds moved/unlocated devices on the LAN, saves control maps. Can take up to ~50s.
   const syncFleet = async () => {
     setSyncBusy(true);
     setSyncErr(null);
     try {
       setSyncResult(await api.integrations.tuyaSync());
+      await loadLocal();
     } catch (e) {
       setSyncErr((e as Error).message || 'Sync failed');
     } finally {
@@ -1712,7 +1834,7 @@ function TuyaConnection({ first, open, onToggle }: { first?: boolean; open: bool
         {status?.error && <div style={{ fontSize: 11.5, color: 'var(--danger)' }}>{status.error}</div>}
 
         {connected && localStatus && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 0', borderTop: '1px solid var(--border)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 0', borderTop: '1px solid var(--border-1)' }}>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontSize: 13 }}>Local LAN control</div>
               <div style={{ fontSize: 11.5, color: 'var(--text-2)', lineHeight: 1.45 }}>
@@ -1733,7 +1855,7 @@ function TuyaConnection({ first, open, onToggle }: { first?: boolean; open: bool
             on, the fleet LIST is served from the LAN snapshot only; cloud is touched ONLY when
             "Sync from Tuya cloud" below is pressed. */}
         {connected && status && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 0', borderTop: '1px solid var(--border)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 0', borderTop: '1px solid var(--border-1)' }}>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontSize: 13 }}>Manual device sync (LAN-only)</div>
               <div style={{ fontSize: 11.5, color: 'var(--text-2)', lineHeight: 1.45 }}>
@@ -1751,26 +1873,32 @@ function TuyaConnection({ first, open, onToggle }: { first?: boolean; open: bool
         )}
 
         {connected && status && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '10px 0', borderTop: '1px solid var(--border)' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '10px 0', borderTop: '1px solid var(--border-1)' }}>
             {isAdmin && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <Button size="sm" variant="secondary" loading={syncBusy} onClick={() => void syncFleet()}>
-                  Sync from Tuya cloud
-                </Button>
-                {syncResult && (
-                  <span style={{ fontSize: 11.5, color: 'var(--text-2)' }}>
-                    Synced {new Date(syncResult.ts).toLocaleTimeString()} · {syncResult.devices} devices in the cloud
-                    {syncResult.newIds.length ? ` · ${syncResult.newIds.length} new (needs LAN key capture)` : ''}
-                  </span>
-                )}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div>
+                  <Button
+                    size="md"
+                    variant="secondary"
+                    loading={syncBusy}
+                    style={{ minHeight: 40 }}
+                    onClick={() => void syncFleet()}
+                  >
+                    {syncBusy ? 'Syncing…' : 'Sync devices'}
+                  </Button>
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-3)' }}>
+                  Adds new devices, refreshes keys after re-pairing, and finds devices that moved on your network.
+                </div>
               </div>
             )}
+            {syncResult && <TuyaSyncResultBlock report={syncResult} />}
             {syncErr && <div style={{ fontSize: 11.5, color: 'var(--danger)' }}>{syncErr}</div>}
           </div>
         )}
 
         {connected && localStatus && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '10px 0', borderTop: '1px solid var(--border)' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '10px 0', borderTop: '1px solid var(--border-1)' }}>
             <div style={{ fontSize: 11.5, color: 'var(--text-2)' }}>
               dp-maps captured: {localStatus.totals.dpMapsCaptured} / {localStatus.totals.devices} devices
             </div>
@@ -1790,6 +1918,8 @@ function TuyaConnection({ first, open, onToggle }: { first?: boolean; open: bool
             {captureErr && <div style={{ fontSize: 11.5, color: 'var(--danger)' }}>{captureErr}</div>}
           </div>
         )}
+
+        {connected && localStatus && <TuyaNeedsAttention devices={localStatus.devices} />}
 
         {isAdmin && (!connected || editing) && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxWidth: 360 }}>
