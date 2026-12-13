@@ -40,7 +40,7 @@
 | `nl.hirobo.postgres` | :5432 | PG16, data `/opt/homebrew/var/postgresql@16`, plist sets `LC_ALL=en_US.UTF-8` (macOS locale bug) |
 | `nl.hirobo.energy-api` | 127.0.0.1:3002 | **Sonnen-only, NO Tesla token** (protects VPS); state `~/sites/energy/.data/state.json` |
 | `nl.hirobo.hirobo-api` | 127.0.0.1:3001 | env `~/sites/hirobo/artifacts/api-server/.env`; DB → local |
-| `homebrew.mxcl.caddy` (root) | :8080, :8081 | Caddyfile `/opt/homebrew/etc/Caddyfile`. :8080→energy, :8081→hirobo |
+| `homebrew.mxcl.caddy` (root) | :8080, :8081 | Caddyfile `/opt/homebrew/etc/Caddyfile`. :8080→energy, :8081→hirobo. The energy `:8080` block (incl. its cache headers) is versioned in `scripts/mini/Caddyfile.snippet`; `admin off`, so apply changes with a kickstart, not `caddy reload` |
 - Plists in `/Library/LaunchDaemons/nl.hirobo.*.plist` (root:wheel). Restart a
   service: `sudo launchctl kickstart -k system/<label>`.
 - Sites: `~/sites/energy` (commit `32276bd`), `~/sites/hirobo` (`be42a51`), both
