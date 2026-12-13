@@ -54,8 +54,10 @@ import crypto from 'node:crypto';
 import dgram from 'node:dgram';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import TuyaDevice from 'tuyapi';
+import { logEvent } from '../events';
 // One-directional: store.ts never imports this module, so importing it here (for the
 // localControl toggle) can't create a cycle. See the module banner above.
 import * as store from '../store';
@@ -273,6 +275,12 @@ export function computeCanAttempt(h: LocalHealthEntry | undefined, now = Date.no
 function noteSuccess(id: string): void {
   const prev = health.get(id);
   health.set(id, { consecutiveFailures: 0, lastOkAt: Date.now(), lastFailAt: prev?.lastFailAt ?? null, lastError: null });
+}
+
+/** Test seam (docs/54): seed or clear a device's health record without any network I/O. */
+export function __setHealthForTest(id: string, h: LocalHealthEntry | undefined): void {
+  if (h) health.set(id, h);
+  else health.delete(id);
 }
 
 function noteFailure(id: string, err: unknown): void {
@@ -1153,14 +1161,621 @@ export function stopDiscoveryListener(): void {
     persistTimer = null;
   }
   discoveryStarted = false;
+  stopSelfHeal();
+}
+
+// ---- Cloud merge (docs/54 Change 1) ------------------------------------------------------
+// The cloud is the only source of a local_key, so the explicit Sync button folds the cloud's raw
+// device records into this registry: a brand-new device is ADDED (no lanIp yet — the LAN step
+// below finds it), a re-paired device gets its rotated key, and identity fields are refreshed.
+// A registry entry the cloud did not return is NEVER deleted (reported as missing only).
+
+/** The subset of the cloud's raw device record this merge reads. Snake_case as the cloud sends it. */
+export interface CloudDeviceRecord {
+  id: string;
+  name?: string;
+  category?: string;
+  ip?: string;
+  local_key?: string;
+  sub?: boolean;
+  product_id?: string;
+  online?: boolean;
+}
+
+export type CloudMergeChange = 'added' | 'key-rotated' | 'updated' | 'unchanged';
+
+function isValidKey(k: string | undefined): k is string {
+  return typeof k === 'string' && k.length === 16;
+}
+
+/** Pure: fold one cloud record into a (possibly absent) registry entry. Never mutates its input.
+ *  Keeps lanIp/version/dpMap on a known entry; an empty/invalid cloud key never overwrites a
+ *  stored key; a changed productId (both non-empty) drops the stored dpMap. `renamed` and
+ *  `dpMapDropped` are side-channel flags for the report. Exported for tests. */
+export function mergeCloudRecord(
+  entry: LocalDeviceEntry | undefined,
+  rec: CloudDeviceRecord,
+): { entry: LocalDeviceEntry; change: CloudMergeChange; renamed: boolean; dpMapDropped: boolean } {
+  const cloudKey = isValidKey(rec.local_key) ? rec.local_key : '';
+  if (!entry) {
+    return {
+      entry: {
+        id: rec.id,
+        name: rec.name || rec.id,
+        category: rec.category ?? '',
+        wanIp: rec.ip ?? '',
+        lanIp: '',
+        localKey: cloudKey,
+        version: '',
+        sub: rec.sub === true,
+        online: rec.online === true,
+        productId: rec.product_id ?? '',
+      },
+      change: 'added',
+      renamed: false,
+      dpMapDropped: false,
+    };
+  }
+  const name = rec.name || entry.name;
+  const productId = rec.product_id || entry.productId;
+  const productChanged = !!entry.productId && !!rec.product_id && entry.productId !== rec.product_id;
+  const keyRotated = !!cloudKey && cloudKey !== entry.localKey;
+  const next: LocalDeviceEntry = {
+    ...entry,
+    name,
+    category: rec.category || entry.category,
+    wanIp: rec.ip || entry.wanIp,
+    productId,
+    sub: typeof rec.sub === 'boolean' ? rec.sub : entry.sub,
+    online: typeof rec.online === 'boolean' ? rec.online : entry.online,
+    localKey: keyRotated ? cloudKey : entry.localKey,
+  };
+  const dpMapDropped = productChanged && !!entry.dpMap;
+  if (productChanged) next.dpMap = undefined;
+  const same =
+    next.name === entry.name &&
+    next.category === entry.category &&
+    next.wanIp === entry.wanIp &&
+    next.productId === entry.productId &&
+    next.sub === entry.sub &&
+    next.online === entry.online &&
+    next.localKey === entry.localKey &&
+    !dpMapDropped;
+  const change: CloudMergeChange = keyRotated ? 'key-rotated' : same ? 'unchanged' : 'updated';
+  return { entry: same ? entry : next, change, renamed: name !== entry.name, dpMapDropped };
+}
+
+export interface NamedDevice {
+  id: string;
+  name: string;
+}
+
+export interface CloudUpsertReport {
+  added: NamedDevice[];
+  keyRotated: NamedDevice[];
+  renamed: number;
+  /** Registry (non-sub) devices the cloud did not return — reported only, never deleted. */
+  missingFromCloud: NamedDevice[];
+  /** Ids whose stored dp-map was dropped because the product changed (caller clears its caches). */
+  dpMapDropped: string[];
+}
+
+/** Apply mergeCloudRecord over a cloud listing to the live registry. The running process owns
+ *  tuya-local.json, so it persists via schedulePersist() (no file race). A rotated key evicts the
+ *  pooled connection and clears that device's health so the next read uses the new key. */
+export function upsertFromCloud(recs: CloudDeviceRecord[]): CloudUpsertReport {
+  const report: CloudUpsertReport = { added: [], keyRotated: [], renamed: 0, missingFromCloud: [], dpMapDropped: [] };
+  const seen = new Set<string>();
+  let dirty = false;
+  for (const rec of recs) {
+    if (!rec || !rec.id) continue;
+    seen.add(rec.id);
+    const prev = registry.get(rec.id);
+    const m = mergeCloudRecord(prev, rec);
+    if (m.change === 'unchanged') continue;
+    registry.set(rec.id, m.entry);
+    dirty = true;
+    if (m.change === 'added') report.added.push({ id: rec.id, name: m.entry.name });
+    if (m.change === 'key-rotated') {
+      report.keyRotated.push({ id: rec.id, name: m.entry.name });
+      evict(rec.id);
+      health.delete(rec.id);
+    }
+    if (m.renamed) report.renamed++;
+    if (m.dpMapDropped) report.dpMapDropped.push(rec.id);
+  }
+  if (recs.length > 0) {
+    for (const e of registry.values()) {
+      if (!seen.has(e.id) && !e.sub) report.missingFromCloud.push({ id: e.id, name: e.name });
+    }
+  }
+  if (dirty) schedulePersist();
+  return report;
+}
+
+// ---- LAN locate (docs/54 Change 2) --------------------------------------------------------
+// Finds devices that have no LAN address yet, or went silent (re-paired / moved by DHCP), by
+// probing candidate ips with a READ-ONLY dp query on an EPHEMERAL connection (never the pool,
+// never a write). Zero cloud. Network parts are injectable so tests never touch a socket.
+
+// Battery/sleepy devices (temp/humidity sensors, water timers) sleep their radio — never LAN-reachable.
+export const CLOUD_ONLY_CATEGORIES = new Set(['wsdcg', 'sfkzq']);
+const GATEWAY_CATEGORIES = new Set(['wg2']); // mirrors tuya.ts EXCLUDED_GATEWAY_CATEGORIES (no import allowed)
+const LOCATE_MAX_MS = 40_000; // soft budget for STARTING probes; a probe in flight adds <= ~6s => under 45s
+const LOCATE_MAX_ATTEMPTS = 150;
+const LOCATE_CONCURRENCY = 4;
+const PROBE_CONNECT_MS = 2_500;
+const PROBE_RESPONSE_MS = 3_000;
+const SWEEP_CONNECT_MS = 800;
+const SWEEP_CONCURRENCY = 32;
+
+export interface LocatedDevice {
+  id: string;
+  name: string;
+  lanIp: string;
+  version: string;
+  previousIp: string;
+  how: 'new' | 'moved' | 'new-key';
+}
+
+export interface UnresolvedDevice {
+  id: string;
+  name: string;
+  reason: 'not-found' | 'no-key';
+}
+
+export interface LocateReport {
+  located: LocatedDevice[];
+  unresolved: UnresolvedDevice[];
+  /** Distinct addresses probed. */
+  scanned: number;
+  ms: number;
+}
+
+export type LanProbe = (entry: LocalDeviceEntry, ip: string, version: string) => Promise<boolean>;
+
+export interface LocateOptions {
+  /** Also TCP-sweep the local /24 for hosts with port 6668 open. */
+  sweep?: boolean;
+  /** Only devices that went silent (the background self-heal); skips "no address yet". */
+  lostOnly?: boolean;
+  /** Device ids to always search for (e.g. a key just rotated by the cloud merge). */
+  forceIds?: string[];
+  probe?: LanProbe;
+  /** Receives the addresses it must NOT connect to (healthy devices' + this host's own). */
+  sweepFn?: (skip: ReadonlySet<string>) => Promise<string[]>;
+  maxMs?: number;
+  maxAttempts?: number;
+  concurrency?: number;
+}
+
+/** Pure: has this device gone silent — repeated failures with no success since. */
+export function isLost(h: LocalHealthEntry | undefined): boolean {
+  if (!h || h.consecutiveFailures < FAILURE_THRESHOLD) return false;
+  return h.lastOkAt === null || (h.lastFailAt !== null && h.lastOkAt < h.lastFailAt);
+}
+
+function isHealthy(h: LocalHealthEntry | undefined): boolean {
+  return !!h && h.lastOkAt !== null && h.consecutiveFailures < FAILURE_THRESHOLD;
+}
+
+export interface LocateTarget {
+  entry: LocalDeviceEntry;
+  reason: 'no-lan-ip' | 'lost' | 'forced';
+}
+
+/** Pure: which registry entries the LAN step should search for. Skips sub-devices, gateways and
+ *  entries without a valid key. Exported for tests. */
+export function selectLocateTargets(
+  entries: LocalDeviceEntry[],
+  getHealth: (id: string) => LocalHealthEntry | undefined,
+  opts: { lostOnly?: boolean; forceIds?: Iterable<string> } = {},
+): LocateTarget[] {
+  const forced = new Set(opts.forceIds ?? []);
+  const out: LocateTarget[] = [];
+  for (const e of entries) {
+    if (e.sub || GATEWAY_CATEGORIES.has(e.category) || CLOUD_ONLY_CATEGORIES.has(e.category) || !isValidKey(e.localKey)) continue;
+    if (forced.has(e.id)) out.push({ entry: e, reason: 'forced' });
+    else if (isLost(getHealth(e.id))) out.push({ entry: e, reason: 'lost' });
+    else if (!opts.lostOnly && !e.lanIp) out.push({ entry: e, reason: 'no-lan-ip' });
+  }
+  return out;
+}
+
+/** Pure: addresses held by a HEALTHY registry entry (a live pooled session — an ephemeral probe or
+ *  sweep connection could knock it off). `excludeId` leaves one entry out (the target itself). */
+export function claimedIps(
+  entries: LocalDeviceEntry[],
+  getHealth: (id: string) => LocalHealthEntry | undefined,
+  excludeId?: string,
+): Set<string> {
+  const claimed = new Set<string>();
+  for (const e of entries) if (e.id !== excludeId && e.lanIp && isHealthy(getHealth(e.id))) claimed.add(e.lanIp);
+  return claimed;
+}
+
+/** Pure: addresses that may host an unlocated device = every v3.5 sighting plus every swept host,
+ *  minus any address held by a HEALTHY registry entry (those hold a live session — never touch). */
+export function unclaimedIps(
+  entries: LocalDeviceEntry[],
+  getHealth: (id: string) => LocalHealthEntry | undefined,
+  sightings: Iterable<string>,
+  swept: Iterable<string>,
+): string[] {
+  const claimed = claimedIps(entries, getHealth);
+  const out = new Set<string>();
+  for (const ip of sightings) if (ip && !claimed.has(ip)) out.add(ip);
+  for (const ip of swept) if (ip && !claimed.has(ip)) out.add(ip);
+  return [...out];
+}
+
+/** Pure: the target's own current address first (covers "same address, new key") — unless another
+ *  healthy device now holds it (`claimed`, DHCP reassigned) — then the rest. */
+export function candidateIps(target: LocalDeviceEntry, unclaimed: string[], claimed: ReadonlySet<string> = new Set()): string[] {
+  const out: string[] = [];
+  if (target.lanIp && !claimed.has(target.lanIp)) out.push(target.lanIp);
+  for (const ip of unclaimed) if (ip !== target.lanIp && !claimed.has(ip)) out.push(ip);
+  return out;
+}
+
+/** Pure: protocol versions to try, in order, for one (device, ip). A wrong-protocol v3.5 probe
+ *  against a 3.4 device eats the full connect+read timeout, so the order matters for the budget:
+ *  known version; else a same-productId sibling's version first; else 3.5 for a v3.5 sighting;
+ *  else (swept, not sighted — v3.5 units broadcast, so almost surely 3.3/3.4) 3.4, 3.3, 3.5. */
+export function probeVersions(
+  entry: LocalDeviceEntry,
+  ip: string,
+  v35Ips: ReadonlySet<string>,
+  entries: LocalDeviceEntry[] = [],
+): string[] {
+  if (entry.version && SUPPORTED_LOCAL_VERSIONS.has(entry.version)) return [entry.version];
+  if (entry.productId) {
+    const sibling = entries.find(
+      (e) => e.id !== entry.id && e.productId === entry.productId && SUPPORTED_LOCAL_VERSIONS.has(e.version),
+    );
+    if (sibling) return [sibling.version, ...['3.4', '3.3', '3.5'].filter((v) => v !== sibling.version)];
+  }
+  if (v35Ips.has(ip)) return ['3.5'];
+  return ['3.4', '3.3', '3.5'];
+}
+
+function dpsNonEmpty(dps: unknown): boolean {
+  return !!dps && typeof dps === 'object' && Object.keys(dps as object).length > 0;
+}
+
+/** Default probe: ONE read-only status query on a fresh, un-pooled connection, then disconnect.
+ *  Resolves true only when the device answers with a non-empty dps object (so a wrong key — which
+ *  yields a handshake failure, a decrypt error or a timeout — is simply false). Never writes. */
+async function defaultLanProbe(entry: LocalDeviceEntry, ip: string, version: string): Promise<boolean> {
+  if (pickLocalTransport(version) === 'native-gcm') {
+    const dev = new TuyaGcm35Device(ip, entry.localKey);
+    try {
+      await withTimeout(dev.connect(), PROBE_CONNECT_MS, 'probe connect timeout');
+      return dpsNonEmpty(await withTimeout(dev.getStatus(), PROBE_RESPONSE_MS, 'probe read timeout'));
+    } catch {
+      return false;
+    } finally {
+      dev.disconnect();
+    }
+  }
+  const dev = new TuyaDevice({ id: entry.id, key: entry.localKey, ip, version, issueGetOnConnect: false });
+  dev.on('error', () => {
+    /* a wrong key / wrong version surfaces here — the probe just reports false */
+  });
+  try {
+    await withTimeout(dev.connect(), PROBE_CONNECT_MS, 'probe connect timeout');
+    const data = await withTimeout(dev.get({ schema: true }), PROBE_RESPONSE_MS, 'probe read timeout');
+    return dpsNonEmpty(data && typeof data === 'object' ? (data as { dps?: unknown }).dps : undefined);
+  } catch {
+    return false;
+  } finally {
+    try {
+      dev.disconnect();
+    } catch {
+      /* already down */
+    }
+  }
+}
+
+/** Pure: the first three octets ("a.b.c") of the host's private, non-internal IPv4 /24, or null. */
+export function lanSubnetBase(ifaces: NodeJS.Dict<os.NetworkInterfaceInfo[]> = os.networkInterfaces()): string | null {
+  for (const list of Object.values(ifaces)) {
+    for (const i of list ?? []) {
+      if (i.family !== 'IPv4' || i.internal) continue;
+      const [a, b] = i.address.split('.').map(Number);
+      const priv = a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
+      if (priv) return i.address.split('.').slice(0, 3).join('.');
+    }
+  }
+  return null;
+}
+
+function tcpOpen(host: string, port: number, timeoutMs: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const s = net.connect({ host, port });
+    let done = false;
+    const fin = (v: boolean) => {
+      if (done) return;
+      done = true;
+      s.destroy();
+      resolve(v);
+    };
+    s.setTimeout(timeoutMs, () => fin(false));
+    s.once('connect', () => fin(true));
+    s.once('error', () => fin(false));
+  });
+}
+
+/** Default sweep: every host on the ONE local /24 with TCP 6668 open (800ms connect timeout,
+ *  32 at a time), except `skip` (healthy devices' addresses + this host's own). Never touches
+ *  anything outside that /24. */
+async function defaultSweep(skip: ReadonlySet<string>): Promise<string[]> {
+  const base = lanSubnetBase();
+  if (!base) return [];
+  const own = new Set<string>();
+  for (const list of Object.values(os.networkInterfaces())) for (const i of list ?? []) own.add(i.address);
+  const hosts: string[] = [];
+  for (let i = 1; i <= 254; i++) {
+    const h = `${base}.${i}`;
+    if (!skip.has(h) && !own.has(h)) hosts.push(h);
+  }
+  const open: string[] = [];
+  let next = 0;
+  async function worker(): Promise<void> {
+    for (;;) {
+      const i = next++;
+      if (i >= hosts.length) return;
+      if (await tcpOpen(hosts[i], TCP_PORT_V35, SWEEP_CONNECT_MS)) open.push(hosts[i]);
+    }
+  }
+  await Promise.all(Array.from({ length: SWEEP_CONCURRENCY }, () => worker()));
+  return open;
+}
+
+let locateInFlight: Promise<LocateReport> | null = null;
+
+/** Find unlocated / lost devices on the LAN (docs/54 Change 2). Only one run at a time — a second
+ *  caller awaits the first run's report. Never throws. */
+export function locateOnLan(opts: LocateOptions = {}): Promise<LocateReport> {
+  if (locateInFlight) return locateInFlight;
+  const p: Promise<LocateReport> = runLocate(opts).finally(() => {
+    if (locateInFlight === p) locateInFlight = null;
+  });
+  locateInFlight = p;
+  return p;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+async function runLocate(opts: LocateOptions): Promise<LocateReport> {
+  const started = Date.now();
+  const empty = (unresolved: UnresolvedDevice[] = []): LocateReport => ({
+    located: [],
+    unresolved,
+    scanned: 0,
+    ms: Date.now() - started,
+  });
+  try {
+    const deadline = started + (opts.maxMs ?? LOCATE_MAX_MS);
+    const maxAttempts = opts.maxAttempts ?? LOCATE_MAX_ATTEMPTS;
+    const probe = opts.probe ?? defaultLanProbe;
+    const entries = listRegistry();
+    const forced = new Set(opts.forceIds ?? []);
+    const getHealth = (id: string) => health.get(id);
+
+    const unresolved: UnresolvedDevice[] = [];
+    if (!opts.lostOnly) {
+      for (const e of entries) {
+        if (!e.sub && !GATEWAY_CATEGORIES.has(e.category) && !CLOUD_ONLY_CATEGORIES.has(e.category) && !isValidKey(e.localKey)) {
+          unresolved.push({ id: e.id, name: e.name, reason: 'no-key' });
+        }
+      }
+    }
+    const targets = selectLocateTargets(entries, getHealth, { lostOnly: opts.lostOnly, forceIds: forced });
+    if (!targets.length) return empty(unresolved);
+
+    let swept: string[] = [];
+    if (opts.sweep) {
+      try {
+        swept = await withTimeout(
+          (opts.sweepFn ?? defaultSweep)(claimedIps(entries, getHealth)),
+          Math.max(1_000, deadline - Date.now()),
+          'tuya-local: sweep timeout',
+        );
+      } catch {
+        swept = [];
+      }
+    }
+    const unclaimed = unclaimedIps(entries, getHealth, v35SightingsByIp.keys(), swept);
+    const v35Ips = new Set(v35SightingsByIp.keys());
+
+    interface Queue {
+      t: LocateTarget;
+      ips: string[];
+      done: boolean;
+    }
+    const queues: Queue[] = targets.map((t) => ({
+      t,
+      ips: candidateIps(t.entry, unclaimed, claimedIps(entries, getHealth, t.entry.id)),
+      done: false,
+    }));
+    const busy = new Set<string>();
+    const claimedNow = new Set<string>();
+    const probed = new Set<string>();
+    const located: LocatedDevice[] = [];
+    let attempts = 0;
+    let cursor = 0;
+
+    function pick(): { q: Queue; ip: string } | 'wait' | null {
+      let remaining = false;
+      for (let n = 0; n < queues.length; n++) {
+        const q = queues[(cursor + n) % queues.length];
+        if (q.done) continue;
+        q.ips = q.ips.filter((ip) => !claimedNow.has(ip));
+        if (!q.ips.length) continue;
+        remaining = true;
+        const i = q.ips.findIndex((ip) => !busy.has(ip));
+        if (i < 0) continue;
+        const [ip] = q.ips.splice(i, 1);
+        cursor = (cursor + n + 1) % queues.length;
+        return { q, ip };
+      }
+      return remaining ? 'wait' : null;
+    }
+
+    function onFound(q: Queue, ip: string, version: string): void {
+      const cur = registry.get(q.t.entry.id) ?? q.t.entry;
+      const previousIp = cur.lanIp;
+      registry.set(cur.id, { ...cur, lanIp: ip, version });
+      evict(cur.id);
+      noteSuccess(cur.id);
+      schedulePersist();
+      q.done = true;
+      claimedNow.add(ip);
+      const how: LocatedDevice['how'] = forced.has(cur.id) ? 'new-key' : previousIp ? 'moved' : 'new';
+      located.push({ id: cur.id, name: cur.name, lanIp: ip, version, previousIp, how });
+    }
+
+    async function worker(): Promise<void> {
+      for (;;) {
+        if (Date.now() >= deadline || attempts >= maxAttempts) return;
+        const next = pick();
+        if (next === null) return;
+        if (next === 'wait') {
+          await sleep(15);
+          continue;
+        }
+        const { q, ip } = next;
+        busy.add(ip);
+        probed.add(ip);
+        try {
+          for (const v of probeVersions(q.t.entry, ip, v35Ips, entries)) {
+            if (q.done || attempts >= maxAttempts || Date.now() >= deadline) break;
+            attempts++;
+            let ok = false;
+            try {
+              ok = await probe(q.t.entry, ip, v);
+            } catch {
+              ok = false;
+            }
+            if (ok && !q.done) {
+              onFound(q, ip, v);
+              break;
+            }
+          }
+        } finally {
+          busy.delete(ip);
+        }
+      }
+    }
+
+    await Promise.all(Array.from({ length: Math.max(1, opts.concurrency ?? LOCATE_CONCURRENCY) }, () => worker()));
+
+    for (const q of queues) {
+      if (!q.done) unresolved.push({ id: q.t.entry.id, name: q.t.entry.name, reason: 'not-found' });
+    }
+    return { located, unresolved, scanned: probed.size, ms: Date.now() - started };
+  } catch {
+    return empty();
+  }
+}
+
+// ---- Zero-cloud self-heal (docs/54 Change 4) ----------------------------------------------
+
+const SELF_HEAL_EVERY_MS = 30 * 60_000;
+const SELF_HEAL_FIRST_MS = 2 * 60_000;
+
+/** Pure gate: run only when at least one device is lost AND at least one unclaimed candidate
+ *  address exists (a heard-but-unclaimed v3.5 source). Exported for tests. */
+export function selfHealShouldRun(
+  entries: LocalDeviceEntry[],
+  getHealth: (id: string) => LocalHealthEntry | undefined,
+  sightings: Iterable<string>,
+): boolean {
+  if (!selectLocateTargets(entries, getHealth, { lostOnly: true }).length) return false;
+  return unclaimedIps(entries, getHealth, sightings, []).length > 0;
+}
+
+/** One self-heal pass: no cloud, no sweep. Returns null when gated off. */
+export async function selfHealTick(opts: LocateOptions = {}): Promise<LocateReport | null> {
+  if (!isLocalEnabled()) return null;
+  if (!selfHealShouldRun(listRegistry(), (id) => health.get(id), v35SightingsByIp.keys())) return null;
+  const report = await locateOnLan({ ...opts, sweep: false, lostOnly: true });
+  for (const d of report.located) {
+    logEvent({
+      class: 'system',
+      category: 'connectivity',
+      severity: 'low',
+      summary: `${d.name} found on LAN at ${d.lanIp}${d.previousIp && d.previousIp !== d.lanIp ? ` (was ${d.previousIp})` : ''}`,
+      trigger: { source: 'health-probe', detail: 'tuya local self-heal' },
+      device: d.id,
+    });
+  }
+  return report;
+}
+
+let selfHealTimers: Array<ReturnType<typeof setTimeout> | ReturnType<typeof setInterval>> = [];
+
+/** Start the background self-heal (once ~2 min after boot, then every 30 min). Timers are
+ *  unref()'d, and it never starts under `node --test`. */
+export function startSelfHeal(): void {
+  if (selfHealTimers.length || process.env.NODE_TEST_CONTEXT) return;
+  const tick = () => {
+    selfHealTick().catch(() => {
+      /* best-effort */
+    });
+  };
+  const first = setTimeout(tick, SELF_HEAL_FIRST_MS);
+  const every = setInterval(tick, SELF_HEAL_EVERY_MS);
+  first.unref?.();
+  every.unref?.();
+  selfHealTimers = [first, every];
+}
+
+export function stopSelfHeal(): void {
+  for (const t of selfHealTimers) {
+    clearTimeout(t as ReturnType<typeof setTimeout>);
+    clearInterval(t as ReturnType<typeof setInterval>);
+  }
+  selfHealTimers = [];
 }
 
 // ---- Diagnostics (read-only) ------------------------------------------------------------
+
+export type LocalDeviceState =
+  | 'ok'
+  | 'no-key'
+  | 'no-lan-ip'
+  | 'not-answering'
+  | 'no-dp-map'
+  | 'sub'
+  | 'cloud-only'
+  | 'unsupported-version';
+
+/** Pure: derive a device's working state (docs/54 Change 5). Exported for tests. */
+export function computeDeviceState(d: LocalDeviceEntry, h: LocalHealthEntry | undefined): LocalDeviceState {
+  const cap = capabilityBlockReason(d);
+  if (cap === 'gateway-sub-device') return 'sub';
+  if (CLOUD_ONLY_CATEGORIES.has(d.category)) return 'cloud-only';
+  if (cap === 'no-key') return 'no-key';
+  if (cap === 'no-lan-ip') return 'no-lan-ip';
+  if (cap === 'unsupported-version') return 'unsupported-version';
+  if (isLost(h)) return 'not-answering';
+  if (!d.dpMap || Object.keys(d.dpMap).length === 0) return 'no-dp-map';
+  return 'ok';
+}
 
 export interface LocalDiagnosticsDevice {
   id: string;
   name: string;
   localCapable: boolean;
+  /** Tuya product category code — lets the UI hide gateways (docs/54 Change 5). */
+  category: string;
+  /** Plain working-state of this device for the Settings "Needs attention" list (docs/54
+   *  Change 5), derived from capability + health + dp-map; never the key. */
+  state: LocalDeviceState;
   /** Why it's not capable (null when it is) — e.g. 'unsupported-version' for the fleet's
    *  v3.5 breakers, so it's obvious AT A GLANCE why a device is still cloud-only instead of
    *  it looking like an unexplained "silent"/dead device. */
@@ -1210,6 +1825,8 @@ export function getDiagnostics(): LocalDiagnostics {
         id: d.id,
         name: d.name,
         localCapable: capable,
+        category: d.category,
+        state: computeDeviceState(d, h),
         reason: capabilityBlockReason(d),
         lanIp: d.lanIp,
         version: d.version,
@@ -1257,4 +1874,7 @@ export function getDiagnostics(): LocalDiagnostics {
 // moved (DHCP) or a newly-harvested device won't be picked up until the process restarts.
 
 reloadRegistry();
-if (isLocalEnabled()) startDiscoveryListener();
+if (isLocalEnabled()) {
+  startDiscoveryListener();
+  startSelfHeal();
+}

@@ -53,7 +53,7 @@ import type {
   TuyaIntegrationStatus,
   TuyaLocalStatus,
   TuyaCaptureDpMapsResult,
-  TuyaFleetSyncResult,
+  TuyaSyncReport,
   SpeakersResponse,
   AlarmStatus,
   AlarmConfig,
@@ -1064,7 +1064,7 @@ export const api = {
         enabled,
       }),
     tuyaSync: () =>
-      postJSON<TuyaFleetSyncResult>("/api/integrations/tuya/sync", {}),
+      postJSON<TuyaSyncReport>("/api/integrations/tuya/sync", {}),
 
     // Configurable connections (Sonnen / Weather / Tesla).
     config: () => getJSON<IntegrationsConfig>("/api/integrations/config"),
