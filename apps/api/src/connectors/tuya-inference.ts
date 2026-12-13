@@ -17,6 +17,7 @@
 
 import type { TuyaDevice, TuyaSpec } from './tuya';
 import { proposedType, type ProposedType } from './tuya';
+import { breakerPowerW } from './tuya-generic';
 
 /** A normalized capability kind. Read-only kinds (`measure`, `status`) are sensor
  *  readouts; the rest are controllable levers a later phase can actuate. */
@@ -357,6 +358,8 @@ function buildReadout(d: TuyaDevice, capabilities: Capability[]): string | null 
     // or humidity over a plausible bound is divided by 10.
     let v = raw;
     if ((cap.unit === '°C' && Math.abs(raw) > 80) || (cap.unit === '%' && raw > 100)) v = raw / 10;
+    else if (cap.unit === 'V' && raw > 1000) v = raw / 10; // deci-volts
+    if (cap.dp === 'cur_power') v = breakerPowerW(d, null) ?? raw; // deci-watts on metering breakers
     parts.push(`${Number.isInteger(v) ? v : v.toFixed(1)}${cap.unit ? ` ${cap.unit}` : ''}`);
     if (parts.length >= 3) break;
   }

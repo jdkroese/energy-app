@@ -18,7 +18,7 @@
 
 import * as tuya from './tuya';
 import type { TuyaDevice, TuyaSpec } from './tuya';
-import { specScale } from './tuya-generic';
+import { specScale, breakerPowerW } from './tuya-generic';
 import * as store from '../store';
 
 /** Live electrical reading from the monitored breaker. */
@@ -98,7 +98,6 @@ function pickBreaker(all: TuyaDevice[]): TuyaDevice | null {
 function read(d: TuyaDevice, spec: TuyaSpec | null): BreakerReading {
   const vRaw = statusNum(d, VOLTAGE_DP) ?? 0;
   const cRaw = statusNum(d, CURRENT_DP) ?? 0; // milliamps (after scale)
-  const pRaw = statusNum(d, POWER_DP) ?? 0;
   const cfgName = store.get().deviceOnboarding.configured[d.id]?.name;
   const currentMa = scaled(cRaw, specScale(spec, CURRENT_DP), 'mA');
   return {
@@ -106,7 +105,7 @@ function read(d: TuyaDevice, spec: TuyaSpec | null): BreakerReading {
     name: cfgName ?? d.name,
     voltageV: Math.round(scaled(vRaw, specScale(spec, VOLTAGE_DP), 'V')),
     currentA: Math.round((currentMa / 1000) * 10) / 10, // mA → A, 1dp
-    powerW: Math.round(scaled(pRaw, specScale(spec, POWER_DP), 'W')),
+    powerW: Math.round(breakerPowerW(d, spec) ?? 0),
   };
 }
 
