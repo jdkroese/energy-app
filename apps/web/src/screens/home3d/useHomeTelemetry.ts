@@ -35,16 +35,11 @@ export function useHomeTelemetry(rooms: RoomSpec[]) {
       ...u.device, roomName: u.room, token: u.token,
       brightnessPct: u.device.workMode === 'colour' && u.device.color ? u.device.color.v : u.device.brightnessPct,
     }] : []);
-    const systems = units.flatMap(u => u.kind === 'climate' ? [{
-      room: u.room, token: u.token, name: u.device.name, type: u.device.type,
-      online: u.device.online, power: u.device.power, target: u.device.setpointC,
-      mode: u.device.mode, demand: u.device.floorDemand,
-    }] : []);
     return {
       lights: lights.data ? homeLights(lamps)!.map((light, i) => ({ ...light, token: lamps[i].token })) : null,
       climate: climate.data ? homeClimate(units.flatMap(u => u.kind === 'climate'
-        ? [{ ...u.device, roomName: u.room }] : [])) : null,
-      systems, loading,
+        ? [{ ...u.device, roomName: u.room, token: u.token }] : [])) : null,
+      loading,
     };
   }, [units, lights.data, climate.data, loading]);
   return {

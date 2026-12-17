@@ -40,6 +40,28 @@ test('same-room ACs and a light with the same id each keep distinct destinations
   }
 });
 
+test('villa climate zones link to their rooms without moving lights or overriding explicit assignments', () => {
+  const catalog = [
+    ['living', 'Living room'], ['kitchen', 'Kitchen'], ['bo', 'Bo’s room'], ['naoyo', 'Naoyo’s office'],
+    ['master', 'Main bedroom'], ['office', 'Joris’ office'], ['guest', 'Guest room'], ['gym', 'Gym'], ['cinema', 'Cinema'],
+  ].map(([id, name]) => ({ id, name, lights: [] }));
+  const air = ['Living TV', 'Living dining', 'Kitchen_1', 'Kitchen 2', 'Bo', 'Guest up',
+    'MBR', 'Office', 'Guest down', 'Gym', 'Cinema'].map((name, i) => climate('a' + i, 'cooling', name));
+  const floor = ['Living room', 'Kitchen', 'Master bed', 'Office', 'Guest down', 'Bo'].map((name, i) =>
+    ({ ...climate('h' + i, 'heating', ''), name: 'Heating – ' + name }));
+  const list = linkDevices(catalog, [light('l', 'Dining')], [...air, ...floor,
+    { ...climate('x', 'cooling', 'Annex'), name: 'AC Unit - Kitchen 2' },
+    { ...climate('y', 'cooling', ''), name: 'AC Unit - Guest up', zone: 'Guest down' },
+    { ...climate('z', 'cooling', ''), name: 'Bedroom AC' },
+    { ...climate('w', 'cooling', ''), name: 'Kitchen AC 1' },
+    climate('up', 'heating', 'GBR up'),
+  ], token);
+  assert.deepEqual(list.map(u => u.room), [
+    OTHER, 'living', 'living', 'kitchen', 'kitchen', 'bo', 'naoyo', 'master', 'office', 'guest', 'gym', 'cinema',
+    'living', 'kitchen', 'master', 'office', 'guest', 'bo', OTHER, OTHER, OTHER, 'kitchen', 'naoyo',
+  ]);
+});
+
 test('temperature range intersects device, global and per-device comfort settings', () => {
   const d = { ...climate('1'), comfortFloorC: 19.3, maxSetpointC: 28 };
   const limits = { setpointMinC: 17, setpointMaxC: 25.8 } as ClimateGuardrails;
