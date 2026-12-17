@@ -10,6 +10,7 @@ import { TabletLights } from '../../screens/tablet/TabletLights';
 import { TabletClimate } from '../../screens/tablet/TabletClimate';
 import { TabletShades } from '../../screens/tablet/TabletShades';
 import { TabletKitchen } from '../../screens/tablet/TabletKitchen';
+import { TabletDoors } from '../../screens/tablet/TabletDoors';
 import { CookScreen } from '../../screens/kitchen/Cook';
 
 /* ============================================================================
@@ -27,7 +28,8 @@ import { CookScreen } from '../../screens/kitchen/Cook';
  * affordance.
  * ==========================================================================*/
 
-type TabId = 'home' | 'lights' | 'climate' | 'shades' | 'kitchen';
+// 'doors' is opened from the Doors tile on the home screen (docs/55) — it has no bottom-nav slot.
+type TabId = 'home' | 'lights' | 'climate' | 'shades' | 'kitchen' | 'doors';
 
 const TABS: { id: TabId; label: string; icon: string }[] = [
   { id: 'home', label: 'Home', icon: 'house' },
@@ -136,7 +138,8 @@ export function TabletShell() {
         ) : (
           <>
             <ExitAffordance />
-            {tab === 'home' && <TabletHome />}
+            {tab === 'home' && <TabletHome onOpenDoors={() => setTab('doors')} />}
+            {tab === 'doors' && <TabletDoors onBack={() => setTab('home')} />}
             {tab === 'lights' && <TabletLights />}
             {tab === 'climate' && <TabletClimate />}
             {tab === 'shades' && <TabletShades />}

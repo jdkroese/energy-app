@@ -35,6 +35,7 @@ export const NAV_DEVICES: NavItem[] = [
   { to: '/devices?type=lighting', label: 'Lighting', icon: 'lightbulb' },
   { to: '/devices?type=cooling', label: 'Cooling', icon: 'snowflake' },
   { to: '/devices?type=heating', label: 'Heating', icon: 'flame' },
+  { to: '/devices?type=locks', label: 'Doors', icon: 'lock' },
   { to: '/devices', label: 'Other devices', icon: 'layout-grid' },
 ];
 

@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useState, type CSSProperties, type ReactNode
 import { api, auth, ApiError } from '../lib/api';
 import { usePolling } from '../lib/usePolling';
 import { MOCK_SETTINGS } from '../lib/mock';
-import type { Channels, ChannelType, IntegrationsConfig, IntegrationStatus, KitchenIntelligence, MercadonaAccountStatus, MercadonaStatus, OtpChannel, ProbeResult, RainbirdIntegrationStatus, SettingsResponse, SessionsResponse, TuyaIntegrationStatus, TuyaLocalStatus, TuyaLocalDevice, TuyaLocalDeviceState, TuyaCaptureDpMapsResult, TuyaSyncReport, SonosIntegrationStatus, SpotifyStatus, AlarmConfig, UserRole, AdminUser } from '../lib/types';
+import type { Channels, ChannelType, IntegrationsConfig, IntegrationStatus, KitchenIntelligence, MercadonaAccountStatus, MercadonaStatus, OtpChannel, ProbeResult, RainbirdIntegrationStatus, LoqedIntegrationStatus, LoqedDiscovered, LoqedLockConfigView, SettingsResponse, SessionsResponse, TuyaIntegrationStatus, TuyaLocalStatus, TuyaLocalDevice, TuyaLocalDeviceState, TuyaCaptureDpMapsResult, TuyaSyncReport, SonosIntegrationStatus, SpotifyStatus, AlarmConfig, UserRole, AdminUser } from '../lib/types';
 import { ALARM_BLINK_FLOOR_MS } from '../lib/types';
 import { Card, Icon, Eyebrow, Switch, Input, Button, Select, Badge, Slider, ScreenHeader } from '../components/ui';
 import { StaleBanner } from './_shared';
@@ -25,6 +25,7 @@ const SiteLocationCard = lazy(() =>
 import { useTheme } from '../lib/ThemeProvider';
 import type { Theme } from '../lib/theme';
 import { isKioskEnabled, setKioskEnabled } from '../lib/kiosk';
+import { agoText } from '../lib/lockUi';
 
 const Chev = () => <Icon name="chevron-right" size={18} color="var(--text-3)" />;
 const row: CSSProperties = { display: 'flex', alignItems: 'center', gap: 12, padding: '13px 16px' };
@@ -1514,6 +1515,230 @@ function RainbirdConnection({ first, open, onToggle }: { first?: boolean; open: 
 }
 
 /* ============================================================================
+ * LOQED locks (docs/55) — Touch smart locks via their bridges on the home LAN.
+ * Admin: find bridges, name each lock, paste the lock key (secret + local id) and the
+ * bridge key. A lock with only an IP is READ-ONLY; the lock key enables commands; the
+ * bridge key enables instant webhook updates. Secrets are write-only (blank = keep).
+ * Non-admins see status only.
+ * ==========================================================================*/
+
+type LoqedDraft = { id: string; host: string };
+
+function LoqedConnection({ first, open, onToggle }: { first?: boolean; open: boolean; onToggle: () => void }) {
+  const { user } = useAuth();
+  const isAdmin = user?.role === 'admin';
+  const [status, setStatus] = useState<LoqedIntegrationStatus | null>(null);
+  const [checked, setChecked] = useState(false);
+  const [drafts, setDrafts] = useState<LoqedDraft[]>([]);
+  const [found, setFound] = useState<LoqedDiscovered[] | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const [scanErr, setScanErr] = useState<string | null>(null);
+
+  const load = () => {
+    api.integrations
+      .loqedStatus()
+      .then(setStatus)
+      .catch(() => {})
+      .finally(() => setChecked(true));
+  };
+  useEffect(() => {
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const scan = async () => {
+    setScanning(true); setScanErr(null);
+    try { setFound((await api.integrations.loqedDiscover()).bridges); } catch (e) { setScanErr(errMsg(e)); } finally { setScanning(false); }
+  };
+
+  const locks = status?.locks ?? [];
+  const reachable = locks.filter((l) => l.bridgeReachable).length;
+  const statusText = !checked ? 'loading…' : locks.length === 0 ? 'not connected' : `${reachable}/${locks.length} reachable`;
+  const statusTone = !checked ? 'text-3' : locks.length > 0 && reachable === locks.length ? 'solar' : locks.length > 0 ? 'grid' : 'text-2';
+
+  return (
+    <ConnectionRow
+      first={first}
+      icon="lock"
+      tone={locks.length > 0 && reachable === locks.length ? 'solar' : undefined}
+      name="LOQED locks"
+      statusText={statusText}
+      statusTone={statusTone}
+      showDot={checked}
+      open={open}
+      onToggle={onToggle}
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div style={cfgDesc}>
+          LOQED Touch smart locks, controlled locally through each lock's bridge on your home network (no LOQED cloud).
+          Anyone signed in can lock; only an admin can unlock or open. Nothing ever unlocks automatically.
+        </div>
+        <div style={{ fontSize: 11.5, color: 'var(--text-3)', lineHeight: 1.5 }}>
+          Get the keys at app.loqed.com: open the lock, then Keys → Add API key gives the <strong>lock key secret</strong> and
+          its <strong>key local id</strong>; the lock's Integration information gives the <strong>bridge key</strong>. Keep a
+          bridge's IP fixed with a DHCP reservation. The bridge's local API is plain, unencrypted HTTP: use it on the home
+          network only and never port-forward it.
+        </div>
+
+        {locks.map((l) => (
+          <LoqedLockForm key={l.id} cfg={l} draftHost={l.host} isAdmin={isAdmin} onChanged={load} onDone={() => {}} />
+        ))}
+        {drafts.map((d) => (
+          <LoqedLockForm
+            key={d.id}
+            cfg={null}
+            draftHost={d.host}
+            isAdmin={isAdmin}
+            onChanged={load}
+            onDone={() => setDrafts((ds) => ds.filter((x) => x.id !== d.id))}
+          />
+        ))}
+        {locks.length === 0 && drafts.length === 0 && checked && (
+          <div style={{ fontSize: 12.5, color: 'var(--text-3)' }}>No locks added yet.</div>
+        )}
+
+        {isAdmin ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              <Button size="sm" variant="secondary" loading={scanning} onClick={() => void scan()}>Find bridges</Button>
+              <Button size="sm" variant="ghost" onClick={() => setDrafts((ds) => [...ds, { id: `new-${Date.now()}`, host: '' }])}>Add manually</Button>
+            </div>
+            {scanErr && <div style={{ fontSize: 11.5, color: 'var(--danger)' }}>{scanErr}</div>}
+            {found && (
+              found.length === 0 ? (
+                <div style={{ fontSize: 12, color: 'var(--text-3)' }}>No LOQED bridges answered on this network.</div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {found.map((b) => (
+                    <div key={b.mac} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '8px 10px', border: '1px solid var(--border-1)', borderRadius: 'var(--radius-md)', background: 'var(--surface-1)' }}>
+                      <div style={{ minWidth: 0, fontSize: 12.5 }}>
+                        <span className="pwr-mono" style={{ color: 'var(--text-1)' }}>{b.host}</span>
+                        <span className="pwr-mono" style={{ color: 'var(--text-3)' }}> · {b.mac} · {b.lockOnline ? b.bolt.replace('_', ' ') : 'lock offline'}</span>
+                      </div>
+                      {b.configured ? (
+                        <span style={{ fontSize: 11.5, color: 'var(--text-3)' }}>Added</span>
+                      ) : (
+                        <Button size="sm" variant="secondary" onClick={() => setDrafts((ds) => ds.some((x) => x.host === b.host) ? ds : [...ds, { id: `new-${b.mac}`, host: b.host }])}>Add</Button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )
+            )}
+          </div>
+        ) : (
+          <div style={{ fontSize: 11.5, color: 'var(--text-3)' }}>Only an admin can add or change locks.</div>
+        )}
+      </div>
+    </ConnectionRow>
+  );
+}
+
+function LoqedLockForm({ cfg, draftHost, isAdmin, onChanged, onDone }: { cfg: LoqedLockConfigView | null; draftHost: string; isAdmin: boolean; onChanged: () => void; onDone: () => void }) {
+  const [name, setName] = useState(cfg?.name ?? '');
+  const [host, setHost] = useState(draftHost);
+  const [secret, setSecret] = useState('');
+  const [keyId, setKeyId] = useState(cfg?.keyLocalId != null ? String(cfg.keyLocalId) : '');
+  const [bridgeKey, setBridgeKey] = useState('');
+  const [names, setNames] = useState<{ id: string; label: string }[]>(
+    Object.entries(cfg?.keyNames ?? {}).map(([id, label]) => ({ id, label })),
+  );
+  const [busy, setBusy] = useState<'test' | 'save' | 'remove' | null>(null);
+  const [res, setRes] = useState<ProbeResult | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+
+  const test = async () => {
+    setBusy('test'); setErr(null); setRes(null);
+    try {
+      const r = await api.integrations.loqedTest(host.trim(), bridgeKey.trim() || undefined);
+      if (!r.reachable) setRes({ ok: false, detail: `Bridge not reachable: ${r.error ?? 'no answer'}` });
+      else if (r.bridgeKey === 'rejected' || r.bridgeKey === 'invalid') setRes({ ok: false, detail: `Bridge reachable (${r.mac}), but the bridge key was ${r.bridgeKey === 'invalid' ? 'invalid' : 'rejected'}` });
+      else setRes({ ok: true, detail: `Bridge reachable (${r.mac})${r.bridgeKey === 'ok' ? ', bridge key accepted' : ''}` });
+    } catch (e) { setErr(errMsg(e)); } finally { setBusy(null); }
+  };
+  const save = async () => {
+    setBusy('save'); setErr(null); setRes(null);
+    try {
+      const keyNames: Record<string, string> = {};
+      for (const n of names) if (n.id.trim() !== '' && n.label.trim()) keyNames[n.id.trim()] = n.label.trim();
+      await api.integrations.loqedSave(cfg?.id ?? 'new', {
+        name: name.trim(),
+        host: host.trim(),
+        keySecret: secret.trim() || undefined,
+        keyLocalId: keyId.trim() === '' ? undefined : Number(keyId),
+        bridgeKey: bridgeKey.trim() || undefined,
+        keyNames,
+      });
+      setSecret(''); setBridgeKey(''); // never keep entered secrets in component state
+      setRes({ ok: true, detail: 'Saved' });
+      onChanged();
+      if (!cfg) onDone();
+    } catch (e) { setErr(errMsg(e)); } finally { setBusy(null); }
+  };
+  const remove = async () => {
+    if (!cfg) { onDone(); return; }
+    if (!confirmRemove) { setConfirmRemove(true); return; }
+    setBusy('remove'); setErr(null);
+    try { await api.integrations.loqedRemove(cfg.id); onChanged(); } catch (e) { setErr(errMsg(e)); setBusy(null); }
+  };
+
+  const wh = cfg?.webhook;
+  const lines: { label: string; value: ReactNode; tone: string }[] = cfg ? [
+    { label: 'Bridge', value: cfg.bridgeReachable ? `reachable · ${cfg.mac}` : 'unreachable', tone: cfg.bridgeReachable ? 'solar' : 'grid' },
+    { label: 'Cmds', value: cfg.canCommand ? 'enabled' : 'read-only (no lock key)', tone: cfg.canCommand ? 'solar' : 'text-3' },
+    {
+      label: 'Hook',
+      value: wh?.registered
+        ? `registered at ${wh.url}${wh.lastReceivedAt ? ` · last event ${agoText(wh.lastReceivedAt)}` : ''}`
+        : cfg.hasBridgeKey ? 'not registered yet (polling)' : 'polling only (no bridge key)',
+      tone: wh?.registered ? 'solar' : 'text-3',
+    },
+    { label: 'Key', value: cfg.keyStatus === 'ok' ? 'accepted' : cfg.keyStatus === 'rejected' ? 'rejected, check the API key' : cfg.hasKeySecret ? 'untested until the first command' : 'not set', tone: cfg.keyStatus === 'ok' ? 'solar' : cfg.keyStatus === 'rejected' ? 'danger' : 'text-3' },
+  ] : [];
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: 12, border: '1px solid var(--border-1)', borderRadius: 'var(--radius-md)', background: 'var(--surface-1)' }}>
+      <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--text-1)' }}>{cfg ? cfg.name : 'New lock'}</div>
+      {cfg && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+          {lines.map((ln) => <DetailLine key={ln.label} label={ln.label} value={ln.value} tone={ln.tone} />)}
+          {cfg.lastError && <DetailLine label="Last" value={cfg.lastError} tone="grid" />}
+        </div>
+      )}
+      {isAdmin && (
+        <>
+          <Input label="Name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Front door" />
+          <Input label="Bridge IP" value={host} onChange={(e) => setHost(e.target.value)} placeholder="192.168.1.122" />
+          <Input label="Lock key secret" type="password" autoComplete="new-password" value={secret} onChange={(e) => setSecret(e.target.value)} placeholder={cfg?.hasKeySecret ? 'stored (leave blank to keep)' : 'base64 secret'} />
+          <Input label="Lock key local id (0-254)" inputMode="numeric" value={keyId} onChange={(e) => setKeyId(e.target.value.replace(/\D/g, ''))} placeholder="e.g. 3" />
+          <Input label="Bridge key" type="password" autoComplete="new-password" value={bridgeKey} onChange={(e) => setBridgeKey(e.target.value)} placeholder={cfg?.hasBridgeKey ? 'stored (leave blank to keep)' : 'optional: enables instant updates'} />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div className="pwr-eyebrow" style={{ color: 'var(--text-3)' }}>Key names (optional, for activity attribution)</div>
+            {names.map((n, i) => (
+              <div key={i} style={{ display: 'flex', gap: 8 }}>
+                <Input aria-label="Key id" inputMode="numeric" style={{ width: 70 }} value={n.id} onChange={(e) => setNames((ns) => ns.map((x, j) => (j === i ? { ...x, id: e.target.value.replace(/\D/g, '') } : x)))} placeholder="id" />
+                <Input aria-label="Key label" value={n.label} onChange={(e) => setNames((ns) => ns.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)))} placeholder="Joris phone" />
+                <Button size="sm" variant="ghost" aria-label="Remove key name" onClick={() => setNames((ns) => ns.filter((_, j) => j !== i))}>×</Button>
+              </div>
+            ))}
+            <div><Button size="sm" variant="ghost" onClick={() => setNames((ns) => [...ns, { id: '', label: '' }])}>Add key name</Button></div>
+          </div>
+          <ResultLine r={res} err={err} />
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            <Button size="sm" variant="secondary" loading={busy === 'test'} disabled={!host.trim()} onClick={() => void test()}>Test</Button>
+            <Button size="sm" variant="primary" loading={busy === 'save'} disabled={!host.trim() || !name.trim()} onClick={() => void save()}>Save</Button>
+            <Button size="sm" variant={confirmRemove ? 'danger' : 'ghost'} loading={busy === 'remove'} onClick={() => void remove()}>
+              {confirmRemove ? 'Confirm remove' : cfg ? 'Remove' : 'Cancel'}
+            </Button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/* ============================================================================
  * Tuya — Cloud project (lights first; covers/switches/breakers/fans to follow).
  * Admin enters the datacenter region + Access ID/Secret from their iot.tuya.com
  * project (with the Smart-Life app account linked). The backend validates by
@@ -2793,6 +3018,7 @@ function ConnectionsCard({ connections }: { connections: SettingsResponse['conne
       <SungrowConnection first={false} open={openId === 'sungrow'} onToggle={() => toggle('sungrow')} cfg={cfg} reload={loadCfg} />
       <IsolarcloudConnection first={false} open={openId === 'isolarcloud'} onToggle={() => toggle('isolarcloud')} cfg={cfg} reload={loadCfg} />
       <RainbirdConnection first={false} open={openId === 'rainbird'} onToggle={() => toggle('rainbird')} />
+      <LoqedConnection first={false} open={openId === 'loqed'} onToggle={() => toggle('loqed')} />
       <TuyaConnection first={false} open={openId === 'tuya'} onToggle={() => toggle('tuya')} />
       <SonosConnection first={false} open={openId === 'sonos'} onToggle={() => toggle('sonos')} />
       <SpotifyConnection first={false} open={openId === 'spotify'} onToggle={() => toggle('spotify')} />

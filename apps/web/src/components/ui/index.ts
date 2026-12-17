@@ -11,6 +11,8 @@ export type { Segment } from './ProgressBar';
 export { Badge } from './Badge';
 export { StatusDot } from './StatusDot';
 export { Button } from './Button';
+export { HoldButton } from './HoldButton';
+export type { HoldButtonProps } from './HoldButton';
 export { IconButton } from './IconButton';
 export { Switch } from './Switch';
 export { Slider } from './Slider';

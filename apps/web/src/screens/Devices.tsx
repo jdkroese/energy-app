@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../lib/api';
 import { usePolling } from '../lib/usePolling';
 import type {
-  DeviceView, DevicesResponse, DeviceWarmth, LiveResponse, DevicesStatus, AutomationsResponse, Automation, ClimateLever, LightsResponse, BlindsResponse, SpeakersResponse,
+  DeviceView, DevicesResponse, DeviceWarmth, LiveResponse, DevicesStatus, AutomationsResponse, Automation, ClimateLever, LightsResponse, BlindsResponse, SpeakersResponse, LocksResponse,
   ConfiguredResponse, ConfiguredDeviceView, Capability,
 } from '../lib/types';
 import { Card, Icon, Switch, Button, EmptyState, ErrorState, LoadingState, SegmentedControl, Input, InlineReveal } from '../components/ui';
@@ -19,6 +19,7 @@ import { DeviceSchedulesSection } from '../components/schedules/DeviceSchedulesS
 import { LightsPanel } from './Lights';
 import { BlindsPanel } from './Blinds';
 import { SpeakersPanel } from './Speakers';
+import { LocksPanel } from './Locks';
 import { DiscoveredInbox, useDiscoveredCount } from './DiscoveredInbox';
 import { DevicesByRoom } from './DevicesByRoom';
 
@@ -828,6 +829,8 @@ export function Devices({ ctx }: { ctx: ShellContext }) {
   const { data: lightsData } = usePolling<LightsResponse>(api.lights.list, 20_000);
   const { data: blindsData } = usePolling<BlindsResponse>(api.blinds.list, 20_000);
   const { data: speakersData } = usePolling<SpeakersResponse>(api.speakers.list, 20_000);
+  // LOQED door locks (docs/55) — a separate fleet (NOT in /api/devices); count feeds the Doors tab.
+  const { data: locksData } = usePolling<LocksResponse>(api.locks.list, 20_000);
   // Active tab persists in the URL (?type=) so returning from a unit detail
   // restores the tab the device lives on (e.g. back from a heating zone → Heating).
   // The URL drives both viewports (the rail's shortcuts on desktop, the tab strip on
@@ -891,6 +894,7 @@ export function Devices({ ctx }: { ctx: ShellContext }) {
     acc.blinds = blindsData?.context.deviceCount ?? 0;
     // Speakers are the Sonos fleet (local UPnP, separate from /api/devices).
     acc.speakers = speakersData?.context.deviceCount ?? 0;
+    acc.locks = locksData?.context.deviceCount ?? 0;
     // Configured generic devices feed the Switching tab + any custom-type tab.
     // Skip 'lighting' — those are folded into the /api/lights fleet already, so
     // acc.lighting (from the fleet) would otherwise double-count them.
@@ -900,7 +904,7 @@ export function Devices({ ctx }: { ctx: ShellContext }) {
     }
     acc.switching = configured.filter((c) => c.typeId === 'switching').length;
     return acc;
-  }, [d, lightsData, blindsData, speakersData, configured]);
+  }, [d, lightsData, blindsData, speakersData, locksData, configured]);
 
   // Devices grouped by their assigned typeId (built-in or custom).
   const configuredByType = (typeId: string) => configured.filter((c) => c.typeId === typeId);
@@ -1136,6 +1140,8 @@ export function Devices({ ctx }: { ctx: ShellContext }) {
     );
     // Speakers: the Sonos fleet + the house-alarm control (local UPnP, not Tuya).
     if (t === 'speakers') return <><SpeakersPanel ctx={ctx} />{bespokeExtras(t)}</>;
+    // Doors: LOQED smart locks (local bridge) — bespoke panel; hold-to-confirm unlock for admins.
+    if (t === 'locks') return <LocksPanel ctx={ctx} />;
     // Controllers: wireless scene switches (INPUT devices) — input-only cards that open
     // the per-switch binding screen. No load controls + no schedules section.
     if (t === 'controller') {

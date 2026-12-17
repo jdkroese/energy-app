@@ -3,6 +3,7 @@ import { ScreenHeader } from '../ui';
 import { ThemeToggle } from './ThemeToggle';
 import { WeatherPill } from './WeatherPill';
 import { WaterPill } from './WaterPill';
+import { DoorsPill } from './DoorsPill';
 
 /**
  * Live clock pill — a 6 px breathing solar dot beside the wall time. It is the
@@ -55,6 +56,7 @@ export function TopBar({ eyebrow, title, actions }: Props) {
           <ThemeToggle />
           <WeatherPill />
           <WaterPill />
+          <DoorsPill />
           <ClockPill />
           <div
             style={{

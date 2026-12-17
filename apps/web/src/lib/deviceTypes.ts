@@ -19,7 +19,7 @@
 // 'solar-inverter' is a MONITOR-only fleet type (Sungrow SG5.0RS ×2, read-only): it has
 // its own dedicated /solar-inverters screen (per-inverter cards) rather than a climate-hub
 // control tab, but it's in the union + registry so it gets a label/hue/icon for wayfinding.
-export type DeviceType = 'cooling' | 'heating' | 'lighting' | 'blinds' | 'switching' | 'speakers' | 'irrigation' | 'controller' | 'solar-inverter';
+export type DeviceType = 'cooling' | 'heating' | 'lighting' | 'blinds' | 'switching' | 'speakers' | 'irrigation' | 'controller' | 'solar-inverter' | 'locks';
 
 export interface DeviceTypeMeta {
   type: DeviceType;
@@ -41,6 +41,8 @@ export const DEVICE_TYPES: DeviceTypeMeta[] = [
   { type: 'switching', label: 'Switching', hue: 'var(--battery)', icon: 'toggle-right', built: false },
   { type: 'controller', label: 'Controllers', hue: 'var(--ev)', icon: 'radio', built: true },
   { type: 'solar-inverter', label: 'Solar Inverters', hue: 'var(--solar)', icon: 'sun', built: true },
+  // LOQED door locks (docs/55) — a bespoke LocksPanel; deliberately NOT in the API DeviceType union.
+  { type: 'locks', label: 'Doors', hue: 'var(--home)', icon: 'lock', built: true },
 ];
 
 export const typeMeta = (t: DeviceType): DeviceTypeMeta =>
