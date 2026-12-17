@@ -3,6 +3,8 @@ import bridge from './viewerBridge.js?raw';
 import equipment from './viewerEquipment.js?raw';
 import views from './viewerEquipmentViews.js?raw';
 import styles from './viewer.css?raw';
+import suite from './mainSuite.js?raw';
+import { updateMainSuite } from './suiteLayout';
 import cabinet from './slidingWardrobe.js?raw';
 import { updateUpperFloor } from './upperFloor';
 
@@ -23,7 +25,8 @@ export async function prepareViewer(bytes: ArrayBuffer) {
   }
   // The pinned, offline renderer uses an IIFE. Install its data adapter
   // inside that scope before the first frame so sample states never render.
-  const source = updateUpperFloor(new TextDecoder().decode(bytes), cabinet);
+  const model = new TextDecoder().decode(bytes);
+  const source = updateMainSuite(updateUpperFloor(model, cabinet), suite);
   const start = source.lastIndexOf('\nstart();');
   if (start < 0 || !source.includes(utilityCabinet)) throw new Error('The model could not start.');
   const header = '<meta http-equiv="Content-Security-Policy" content="' + policy + '">';
