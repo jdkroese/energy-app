@@ -16,6 +16,7 @@
   #top #homeMark + span { border: 0; padding: 0; }
 }
 @media (max-width: 760px) {
+  #stage #context9:has([data-do="room:solarRoof"]) { top: 57px; }
   #desk #quick { margin-right: 68px; }
   body.open #desk #body { padding-bottom: 76px; }
 }
