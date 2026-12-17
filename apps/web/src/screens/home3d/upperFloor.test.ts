@@ -6,6 +6,7 @@ import { updateUpperFloor } from './upperFloor';
 
 // Use artificial coordinates and the same two builder calls as the pinned export.
 const fixture = `
+function villa(){
 for (let sign of [-1, 1]) {
 w([1,1],[2,2],[[.48,.91,'door']],.16);
 w([3,3],[4,4],[[.5,.95]],.155);
@@ -14,7 +15,9 @@ w([1,3],[3,1],[],.115);
 const M = ([x,z]) => [-sign*x,z];
 closet(M([2,2]),UP,2.1,sign*D);
 }
-closet([5,6],0,1.2,D);`;
+closet([5,6],0,1.2,D);
+}
+villa();`;
 const cabinet = readFileSync(new URL('./slidingWardrobe.js', import.meta.url), 'utf8');
 
 test('only the redundant doorway, facade and enclosed placeholder are replaced', () => {

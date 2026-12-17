@@ -1,9 +1,6 @@
-// Runs inside the model's mirrored furniture loop. All dimensions in metres.
-function slidingWardrobe(start, end, side, base) {
-  const rotation = angle(start, end);
-  const at = (u, v) => offset(start, u, -side * v, rotation);
-  // Clear the jamb and fill the short return to the outside wall.
-  const left = .043, right = hypot(...sub(end, start)) + .255;
+// Shared by the main dressing room and the two mirrored upstairs rooms.
+// The local positive depth axis points out of the cabinet into the aisle.
+function wardrobeRun(at, rotation, base, left, right) {
   const width = right - left, middle = (right + left) / 2;
   const height = 2.91, depth = .657, stile = .046;
   const walnut = 0x583524, veneer = 0x704733, aluminium = 0xcac6b9;
@@ -37,6 +34,15 @@ function slidingWardrobe(start, end, side, base) {
   // Use the same footprint for walkthrough collision on both sides.
   const radius = depth / 2;
   block(at(left + radius, -radius), at(right - radius, -radius), base, height, depth);
+}
+
+// The upper rooms use the original plan endpoints to size the joinery.
+function slidingWardrobe(start, end, side, base) {
+  const rotation = angle(start, end);
+  const at = (u, v) => offset(start, u, -side * v, rotation);
+  // Clear the jamb and fill the short return to the outside wall.
+  const left = .043, right = hypot(...sub(end, start)) + .255;
+  wardrobeRun(at, rotation, base, left, right);
 
   // The export's existing bedroom cameras look away from the joinery.
   // Reuse the room's angle selector, looking down the aisle from the entry.
