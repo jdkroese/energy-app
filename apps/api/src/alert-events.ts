@@ -61,6 +61,10 @@ function categoryFor(a: Alert): EventCategory {
     // The Tesla-metered array going dark is a solar-production event.
     case 'rule-tesla-solar-dark':
       return 'solar';
+    // Door locks (docs/55) are security events.
+    case 'rule-lock-offline':
+    case 'rule-lock-battery':
+      return 'security';
     default:
       return 'grid';
   }

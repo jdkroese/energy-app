@@ -11,13 +11,14 @@
 //
 // The ABSOLUTE URL the speakers fetch is built by alarmMediaUrl(). Because the main API
 // binds 127.0.0.1 behind nginx, this module ALSO starts a dedicated listener on
-// 0.0.0.0:MEDIA_PORT (startMediaLanListener) that serves ONLY this clip — so the speakers
-// can reach it over the LAN with zero config. alarmMediaUrl() prefers an explicit
+// 0.0.0.0:MEDIA_PORT (startMediaLanListener) that serves the siren clip AND the signed
+// LOQED bridge callbacks (POST /lan/loqed/<lockId>, docs/55) — nothing else. The speakers /
+// bridges reach it over the LAN with zero config. lanBaseUrl() prefers an explicit
 // LAN_BASE_URL override, else the auto-detected LAN IPv4 + MEDIA_PORT, else localhost (dev).
 
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { createServer, type ServerResponse } from 'node:http';
+import { createServer, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from 'node:http';
 import { networkInterfaces } from 'node:os';
 import type { Request, Response } from 'express';
 
@@ -92,7 +93,7 @@ export function mediaPort(): number {
 /** Best-effort primary private LAN IPv4 of this host, skipping internal + common virtual
  *  adapters (docker/Hyper-V/WSL/VM). Lets us build a speaker-reachable siren URL with no
  *  config. Prefers 192.168 / 10 / 172.16-31 ranges. */
-function lanIpv4(): string | null {
+export function lanIpv4(): string | null {
   const cands: string[] = [];
   for (const [name, addrs] of Object.entries(networkInterfaces())) {
     for (const a of addrs ?? []) {
@@ -110,15 +111,71 @@ function lanIpv4(): string | null {
   );
 }
 
+/** Handler for a signed LOQED bridge callback (registered by the LOQED connector). */
+export type LoqedLanHandler = (
+  lockId: string,
+  rawBody: Buffer,
+  headers: IncomingHttpHeaders,
+) => { status: number; body: string };
+let loqedHandler: LoqedLanHandler | null = null;
+export function setLoqedLanHandler(fn: LoqedLanHandler): void {
+  loqedHandler = fn;
+}
+
+const LOQED_PATH_RE = /^\/lan\/loqed\/([A-Za-z0-9_-]{1,64})$/;
+const LOQED_BODY_CAP = 16 * 1024;
+
+/** POST /lan/loqed/<lockId> on the raw http listener (no Express): read ≤16 KB of raw bytes,
+ *  hand them to the connector (which verifies the HASH over the raw bytes), reply 200/400/401/404. */
+function handleLoqedCallback(req: IncomingMessage, res: ServerResponse, lockId: string): void {
+  const reply = (status: number, body: string) => {
+    res.statusCode = status;
+    res.setHeader('Content-Type', 'text/plain');
+    res.end(body);
+  };
+  if (req.method !== 'POST') return reply(405, 'method not allowed');
+  if (!loqedHandler) return reply(404, 'not found');
+  const chunks: Buffer[] = [];
+  let size = 0;
+  let aborted = false;
+  req.on('data', (c: Buffer) => {
+    if (aborted) return;
+    size += c.length;
+    if (size > LOQED_BODY_CAP) {
+      aborted = true;
+      reply(413, 'payload too large');
+      req.destroy();
+      return;
+    }
+    chunks.push(c);
+  });
+  req.on('end', () => {
+    if (aborted) return;
+    try {
+      const r = loqedHandler!(lockId, Buffer.concat(chunks), req.headers);
+      reply(r.status, r.body);
+    } catch {
+      reply(400, 'bad request');
+    }
+  });
+  req.on('error', () => {
+    if (!aborted) reply(400, 'bad request');
+  });
+}
+
 let mediaServer: ReturnType<typeof createServer> | null = null;
 /** Start a tiny HTTP listener bound to 0.0.0.0:MEDIA_PORT that serves ONLY the un-authed
- *  siren clip — so the Sonos speakers can fetch it over the LAN even though the main API
- *  binds 127.0.0.1 behind nginx. Exposes nothing else. Idempotent; never throws. */
+ *  siren clip (so the Sonos speakers can fetch it over the LAN even though the main API
+ *  binds 127.0.0.1 behind nginx) and the signed LOQED callbacks. Exposes nothing else.
+ *  Idempotent; never throws. */
 export function startMediaLanListener(): void {
   if (mediaServer) return;
   const port = mediaPort();
   const srv = createServer((req, res) => {
-    if (req.url && req.url.startsWith('/api/media/alarm')) return writeClip(res);
+    const path = (req.url ?? '').split('?')[0];
+    if (path.startsWith('/api/media/alarm')) return writeClip(res);
+    const m = LOQED_PATH_RE.exec(path);
+    if (m) return handleLoqedCallback(req, res, m[1]);
     res.statusCode = 404;
     res.end('not found');
   });
@@ -127,25 +184,27 @@ export function startMediaLanListener(): void {
     mediaServer = null;
   });
   srv.listen(port, '0.0.0.0', () => {
-    console.log(`[energy-api] media LAN listener http://0.0.0.0:${port}  (siren clip only)`);
+    console.log(`[energy-api] media LAN listener http://0.0.0.0:${port}  (siren clip + signed LOQED callbacks)`);
   });
   mediaServer = srv;
 }
 
-/** The absolute LAN URL the Sonos speakers fetch the siren from. Prefers LAN_BASE_URL
- *  (required in prod — speakers must reach the mini's LAN IP:port, not the nginx host),
- *  else derives from the request host. The path matches the bundled clip's extension. */
+/** The base URL LAN devices (Sonos speakers, LOQED bridges) use to reach the LAN listener.
+ *  1) LAN_BASE_URL override (deterministic; required in prod when auto-detect picks the wrong NIC);
+ *  2) zero-config: auto-detected LAN IPv4 + MEDIA_PORT — the main API is 127.0.0.1 behind nginx and
+ *     a request's Host header is the public vhost, NOT something a LAN device can reach;
+ *  3) last resort (dev box, no detectable LAN IP): localhost on the media port. */
+export function lanBaseUrl(): string {
+  const base = (process.env.LAN_BASE_URL || '').trim().replace(/\/+$/, '');
+  if (base) return base;
+  const ip = lanIpv4();
+  if (ip) return `http://${ip}:${mediaPort()}`;
+  return `http://127.0.0.1:${mediaPort()}`;
+}
+
+/** The absolute LAN URL the Sonos speakers fetch the siren from. The path matches the
+ *  bundled clip's extension. */
 export function alarmMediaUrl(_req?: Request): string {
   const ext = alarmClip()?.ext ?? 'mp3';
-  const pathPart = `/api/media/alarm.${ext}`;
-  // 1) explicit override (deterministic; always wins) — e.g. http://192.168.1.50:3019
-  const base = (process.env.LAN_BASE_URL || '').trim().replace(/\/+$/, '');
-  if (base) return `${base}${pathPart}`;
-  // 2) zero-config: auto-detected LAN IP + the dedicated media listener's port. This is what
-  //    the speakers can actually reach — the main API is 127.0.0.1 behind nginx, and a
-  //    request's Host header is the public nginx vhost (NOT a URL the speakers should fetch).
-  const ip = lanIpv4();
-  if (ip) return `http://${ip}:${mediaPort()}${pathPart}`;
-  // 3) last resort (dev box, no detectable LAN IP): localhost on the media port.
-  return `http://127.0.0.1:${mediaPort()}${pathPart}`;
+  return `${lanBaseUrl()}/api/media/alarm.${ext}`;
 }

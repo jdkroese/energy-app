@@ -271,6 +271,8 @@ import {
   nowPlaying as spotifyNowPlaying,
 } from "./routes/spotify";
 import { serveAlarmClip, startMediaLanListener } from "./routes/media";
+import { locksRouter } from "./routes/locks";
+import { startLoqedCoordinator } from "./connectors/loqed";
 import { resumeAlarm } from "./control/alarm";
 import * as notify from "./notify";
 import { startAlertLoop } from "./alert-loop";
@@ -1611,6 +1613,9 @@ app.delete(
   wrap(() => disconnectRainbird()),
 );
 
+// ---- LOQED smart locks (docs/55): own router; NOT in /api/devices, rooms, scenes or rules. ----
+app.use(locksRouter());
+
 // ---- Schedules CRUD (admin for writes) ----
 app.get(
   "/api/schedules",
@@ -1832,6 +1837,11 @@ startRadioCoordinator();
 // rolling 1-day rain-delay to suppress the controller's onboard program; if the mini/LAN fails
 // the delay lapses (≤1 day) and the controller resumes on its own. Never opens a valve on boot.
 startIrrigationCoordinator();
+
+// Start the LOQED lock coordinator (docs/55): polls each configured bridge's /status (30 s; 1 s while
+// a command is pending), keeps its signed webhook registered, and registers the LAN callback handler.
+// Inert (no LAN I/O) until a lock is added in Settings. It NEVER sends a command by itself.
+startLoqedCoordinator();
 
 // Start the Kitchen Hub reminders coordinator (hourly tick; LOG-ONLY + push nudges —
 // plan-your-week + submit-before-cutoff, docs/39). No control-loop interaction at all.
