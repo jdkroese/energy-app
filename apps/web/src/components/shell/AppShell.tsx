@@ -18,6 +18,7 @@ import { useAuth } from '../../auth/AuthProvider';
 /** Per-route desktop TopBar metadata. */
 const META: Record<string, { eyebrow: string; title: string }> = {
   '/': { eyebrow: 'Live overview', title: 'Your home, right now' },
+  '/3d-home': { eyebrow: 'Home overview', title: '3D Home' },
   '/reports': { eyebrow: 'Reports', title: 'Where the money went' },
   '/batteries': { eyebrow: 'Energy', title: 'Solar & batteries' },
   '/devices': { eyebrow: 'Home', title: 'Devices' },
@@ -51,6 +52,7 @@ export function AppShell({ children }: { children: (ctx: ShellContext) => ReactN
   const kiosk = useKiosk();
   const desktop = useMediaQuery('(min-width: 768px)');
   const location = useLocation();
+  const modelView = location.pathname === '/3d-home';
   const [expanded, setExpanded] = useState<boolean>(() => {
     try {
       return localStorage.getItem(RAIL_KEY) === '1';
@@ -113,7 +115,8 @@ export function AppShell({ children }: { children: (ctx: ShellContext) => ReactN
                 persistent shell (Rail / TopBar) above stays steady — only this
                 scroll-container body fades+rises in. The 1360 px measure keeps a
                 six-across KPI row readable on an ultrawide (docs/53). */}
-            <div style={{ padding: '22px 28px 44px', maxWidth: 1360, width: '100%', boxSizing: 'border-box' }}>
+            <div className={modelView ? 'home3d-host' : undefined}
+              style={modelView ? undefined : { padding: '22px 28px 44px', maxWidth: 1360, width: '100%', boxSizing: 'border-box' }}>
               <PageTransition key={location.pathname}>{children(ctx)}</PageTransition>
             </div>
           </div>
@@ -124,7 +127,7 @@ export function AppShell({ children }: { children: (ctx: ShellContext) => ReactN
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', paddingTop: 'env(safe-area-inset-top)' }}>
-      <div style={{ flex: 1, overflowY: 'auto' }}>
+      <div className={modelView ? 'home3d-host' : undefined} style={{ flex: 1, overflowY: 'auto' }}>
         {/* Mobile: same shared transition; TabBar / FAB below stay steady. */}
         <PageTransition key={location.pathname}>{children(ctx)}</PageTransition>
       </div>

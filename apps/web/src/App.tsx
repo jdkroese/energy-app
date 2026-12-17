@@ -11,6 +11,7 @@ import { ThemeProvider } from './lib/ThemeProvider';
 // Route screens are code-split: each loads its own chunk on first navigation so
 // the initial bundle stays small. Auth screens + the shell stay eager (critical
 // path). lazy() needs a default export, so we adapt our named exports inline.
+const Home3D = lazy(() => import('./screens/home3d/Home3D'));
 const Live = lazy(() => import('./screens/Live').then((m) => ({ default: m.Live })));
 const Reports = lazy(() => import('./screens/Reports').then((m) => ({ default: m.Reports })));
 const Settings = lazy(() => import('./screens/Settings').then((m) => ({ default: m.Settings })));
@@ -67,6 +68,7 @@ function AppRoutes() {
         <Suspense fallback={<Splash />}>
         <Routes>
           <Route path="/" element={<Live ctx={ctx} />} />
+          <Route path="/3d-home" element={<Home3D />} />
           <Route path="/reports" element={<Reports ctx={ctx} />} />
           {/* /alerts removed — notifications live on Live; rules + channels in Settings */}
           <Route path="/alerts" element={<Navigate to="/" replace />} />
