@@ -1,9 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
 import { Icon } from '../../components/ui/Icon';
 import { useTheme } from '../../lib/ThemeProvider';
 import { prepareViewer } from './prepareViewer';
 import { useHomeTelemetry } from './useHomeTelemetry';
+import { OTHER, isCatalog, type RoomSpec } from './controlRules';
+import { useCommands } from './useCommands';
+import { RoomControls, type Selection } from './RoomControls';
 import './home3d.css';
 
 const endpoint = '/api/home-3d';
@@ -11,22 +14,54 @@ const endpoint = '/api/home-3d';
 function Viewer({ source }: { source: string }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const { resolved } = useTheme();
-  const data = useHomeTelemetry(true);
-  // A sandboxed srcDoc has an opaque origin. Send only the display fields
-  // to this frame, never credentials, IDs or a device-command channel.
-  function sync() {
-    frame.current?.contentWindow?.postMessage({ type: 'home3d:state', data, theme: resolved }, '*');
-  }
-  useEffect(sync, [data, resolved]);
-  return <iframe
-    className="home3d-frame"
-    sandbox="allow-scripts"
-    referrerPolicy="no-referrer"
-    ref={frame}
-    title="3D Home"
-    onLoad={sync}
-    srcDoc={source}
-  />;
+  const { user } = useAuth();
+  const admin = user?.role === 'admin';
+  const [rooms, setRooms] = useState<RoomSpec[]>([]);
+  const [selection, select] = useState<Selection | null>(null);
+  const { data, units, limits, refresh, partial } = useHomeTelemetry(rooms);
+  const commands = useCommands(units, admin, limits, refresh);
+
+  // The sandbox can request navigation only. It never issues a command.
+  // All interactive device controls are rendered by the signed-in React app.
+  useLayoutEffect(() => {
+    function receive(event: MessageEvent) {
+      if (!frame.current || event.source !== frame.current.contentWindow || event.origin !== 'null') return;
+      const msg = event.data;
+      if (msg?.type === 'home3d:catalog' && isCatalog(msg.rooms)) {
+        const catalog: RoomSpec[] = msg.rooms;
+        setRooms(current => current.length ? current : catalog);
+      }
+      if (msg?.type !== 'home3d:open' || !admin) return;
+      if (msg.room !== OTHER && !rooms.some(r => r.id === msg.room)) return;
+      const target = units.find(u => u.room === msg.room && u.token === msg.token);
+      if (msg.token && !target) return;
+      const section = target ? target.kind === 'light' ? 'light' : 'climate'
+        : msg.section === 'light' || msg.section === 'climate' ? msg.section : 'all';
+      select(current => current ?? { room: msg.room, section, token: target?.token });
+    }
+    window.addEventListener('message', receive);
+    return () => window.removeEventListener('message', receive);
+  }, [admin, rooms, units]);
+  useEffect(() => {
+    if (!rooms.length) return;
+    frame.current?.contentWindow?.postMessage({ type: 'home3d:state', data: { ...data, admin }, theme: resolved }, '*');
+  }, [rooms, data, admin, resolved]);
+
+  return <>
+    <iframe
+      className="home3d-frame"
+      sandbox="allow-scripts"
+      referrerPolicy="no-referrer"
+      ref={frame}
+      title="3D Home"
+      onLoad={() => frame.current?.contentWindow?.postMessage({ type: 'home3d:init' }, '*')}
+      srcDoc={source}
+    />
+    {admin && selection && <RoomControls
+      selection={selection} rooms={rooms} units={units} limits={limits} commands={commands}
+      partial={partial} lighting={!!data.lights} climate={!!data.climate}
+      close={() => select(null)} refresh={refresh} />}
+  </>;
 }
 
 export default function Home3D() {

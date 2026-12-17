@@ -9,10 +9,16 @@
       aliases.set(key(word), id);
     }
   }
-  const slots = lightSeed.map(([id, name]) => ({ id, name: key(name) }));
+  const fixtureKey = text => key(text.toLowerCase().replace(/\b(?:lights?|lamps?)\b/g, ''));
+  const slots = lightSeed.map(([id, name]) => ({
+    id, label: name, keys: [name, id + ' ' + name, byName(id) + ' ' + name].map(fixtureKey),
+  }));
   const point = fixturePoint;
   const located = new Set();
   fixturePoint = i => located.has(i) ? point(i) : null;
+  let interactive = false;
+  let systems = [];
+  let targets = [];
   let waiting = true;
   let lightsReady = false;
   let climateReady = false;
@@ -22,32 +28,38 @@
 
 
   function applyReadings(data) {
+    interactive = data.admin === true;
+    systems = data.systems || [];
     waiting = data.loading;
     lightsReady = Array.isArray(data.lights);
     climateReady = Array.isArray(data.climate);
-    // The first slots correspond to fixed light-volume textures. Reserve exact
-    // matches first. Others add approximate room glow but never a fixture pin.
+    // The first slots correspond to fixed light-volume textures. Reserve name
+    // matches first. A single residual pairing is unique within its room.
     located.clear();
     const readings = (data.lights || []).map(light => ({
       ...light, id: aliases.get(key(light.room)) || unmatched,
     }));
     const arranged = slots.map(() => null);
     const spare = [];
-    for (const light of readings) {
-      const fixture = key(light.name);
-      const i = slots.findIndex((slot, n) => !arranged[n] && slot.id === light.id &&
-        (slot.name === fixture || key(light.room) + slot.name === fixture));
-      if (i < 0) spare.push(light);
+    // Never let a change in power or response order move a fixture pin.
+    for (const light of [...readings].sort((a, b) => a.name.localeCompare(b.name))) {
+      const fixture = fixtureKey(light.name);
+      const indices = slots.flatMap((slot, n) => slot.id === light.id && slot.keys.includes(fixture) ? [n] : []);
+      if (indices.length !== 1 || arranged[indices[0]]) spare.push(light);
       else {
-        arranged[i] = light;
-        located.add(i);
+        arranged[indices[0]] = light;
+        located.add(indices[0]);
       }
     }
-    for (const light of spare.sort((a, b) => Number(!!b.on) - Number(!!a.on))) {
-      const i = slots.findIndex((slot, n) => !arranged[n] && slot.id === light.id);
-      if (i < 0) arranged.push(light);
-      else arranged[i] = light;
+    for (const light of spare) {
+      const free = slots.flatMap((slot, n) => !arranged[n] && slot.id === light.id ? [n] : []);
+      if (!free.length) arranged.push(light);
+      else {
+        arranged[free[0]] = light;
+        if (free.length === 1 && spare.filter(l => l.id === light.id).length === 1) located.add(free[0]);
+      }
     }
+    targets = arranged.map(light => light?.token);
     lightSeed.length = 0;
     S.lights = arranged.map(light => {
       const value = light?.on ? Math.max(1, Math.round(light.brightness ?? 100)) : 0;
@@ -68,8 +80,7 @@
     }
   }
 
-  // Existing artwork stays visible. There is deliberately no command path
-  // for scenes, saving presets, switches, audio, heating or automations.
+  // Keep the model navigation-only. Scene artwork stays visible and inert.
   topModes.splice(3);
   updateScenes9 = () => {
     $('save9').textContent = 'Preview';
@@ -87,10 +98,17 @@
     'reduce9', 'journey', 'angle', 'sliding', 'fixtures9',
   ]);
   action = value => {
-    const [cmd, target] = value.split(':');
+    const [cmd, target, section, token] = value.split(':');
+    function open(room, section, token) {
+      if (interactive) parent.postMessage({ type: 'home3d:open', room, section, token }, '*');
+    }
+    if (cmd === 'controls') return open(target, section, token);
     if (cmd === 'page' && target === 'rooms') return dispatch('page:rooms');
-    if (cmd === 'roomLight') return dispatch('room:' + target);
-    if (cmd === 'light') return;
+    if (cmd === 'roomLight') return interactive ? open(target, 'light') : dispatch('room:' + target);
+    if (cmd === 'light') {
+      if (targets[target]) open(lightSeed[target][0], 'light', targets[target]);
+      return;
+    }
     if (allowed.has(cmd)) return dispatch(value);
   };
 
@@ -98,7 +116,7 @@
   chromeUI = () => {
     chrome();
     const state = q('.preview9');
-    state.textContent = 'Read only';
+    state.textContent = interactive ? 'Controls' : 'Read only';
     const count = $('numOn');
     if (!lightsReady) {
       count.parentElement.title = 'Lighting data is unavailable';
@@ -124,9 +142,10 @@
       button.removeAttribute('aria-pressed');
     }
     for (const el of all('#pins [data-do^="light:"]')) {
-      el.disabled = true;
-      el.removeAttribute('title');
-      el.removeAttribute('aria-label');
+      const i = Number(el.dataset.do.split(':')[1]);
+      el.disabled = !interactive || !targets[i];
+      el.title = el.disabled ? 'Read only' : 'Adjust light';
+      el.setAttribute('aria-label', el.title + ' · ' + el.textContent);
     }
     for (const el of all('#pins .pinLight[data-do^="level:"]')) {
       const levelId = Number(el.dataset.do.split(':')[1]);
@@ -143,11 +162,25 @@
     if (!parts.length) return !lightsReady ? (waiting ? 'Connecting' : 'Lighting unavailable') : 'No linked lights';
     return parts.join(' · ');
   }
+  function deviceRow(id, token, section, name, status, active) {
+    const reading = '<strong class="reading3d' + (active ? ' on3d' : '') + '">' + status + '</strong>';
+    if (!interactive || !token) return line(name, reading, 'separate');
+    return btn('controls:' + id + ':' + section + ':' + token,
+      '<span>' + name + '</span>' + reading + '<span aria-hidden="true">›</span>', 'adjust3d');
+  }
+  function climateRows(id) {
+    return systems.filter(u => u.room === id).map(u => {
+      const mode = u.type === 'heating' && u.demand ? 'Heating' : safe(u.mode || 'On');
+      const status = !u.online ? 'Offline' : !u.power ? 'Off' :
+        mode + (u.target == null ? '' : ' · ' + Number(u.target) + '°');
+      return deviceRow(id, u.token, 'climate', safe(u.name), status, u.online && u.power);
+    }).join('');
+  }
   function devices(id, onlyOn = false) {
     return match(lightSeed, id).filter(i => !onlyOn || S.lights[i]).map(i => {
       const [, name, value, kind] = lightSeed[i];
       const status = kind === 'offline' ? 'Offline' : !value ? 'Off' : kind === 'switch' ? 'On' : value + '%';
-      return line(name, '<strong class="reading3d' + (value ? ' on3d' : '') + '">' + status + '</strong>', 'separate');
+      return deviceRow(id, targets[i], 'light', name, status, !!value);
     }).join('');
   }
   roomIndex9 = () => {
@@ -161,18 +194,18 @@
     if (!lightsReady) out += note(waiting ? 'Connecting to lights…' : 'Lighting data is unavailable.');
     else if (onOnly && !onCount()) out += note('No lights are reporting on.');
     else if (tab === 'lit' && !lightSeed.some(([id]) => id)) out += note('No linked lights.');
+    const extras = devices(unmatched, onOnly) + (tab === 'all' ? climateRows(unmatched) : '');
+    if (extras) out += head('Other devices') + block(extras);
     for (const floor of new Set(names.map(id => R[id][1]))) {
       const group = names.filter(id => R[id][1] === floor && filter(id));
       if (!group.length) continue;
       out += '<section class="idxGroup9">' + head(floorWord(floor)) + group.map(id =>
         '<div class="idxRow9" data-name="' + safe(byName(id).toLowerCase()) + '">' +
         btn('room:' + id, ic(R[id][4], 17) + '<span>' + byName(id) + muted(summary(id)) + '</span>', 'idxTitle9') +
-        btn('room:' + id, ic(onCount(id) ? 'bulb' : 'more', 18), 'simple' + (onCount(id) ? ' on3d' : ''), 'Open ' + byName(id)) +
+        (interactive && (match(lightSeed, id).length || systems.some(u => u.room === id))
+          ? btn('controls:' + id + ':all', ic('more', 18), 'simple', 'Controls for ' + safe(byName(id)))
+          : btn('room:' + id, ic(onCount(id) ? 'bulb' : 'more', 18), 'simple', 'Open ' + safe(byName(id)))) +
         '</div>').join('') + '</section>';
-    }
-    if (tab !== 'all' && filter(unmatched)) {
-      out += head('Other lights') + note('These lights have no matching room in the model.') +
-        block(devices(unmatched, onOnly));
     }
     return ['Rooms', lightsReady ? onCount() + ' lights on' : '3D Home', out + '<div hidden id="noRooms">No matching rooms</div>'];
   };
@@ -184,12 +217,18 @@
       out += '<div class="vchoose angles9">' + viewOptions[id].map(([i, label]) =>
         btn('angle:' + i, label, (perspective ?? view) === i ? 'primary' : 'soft')).join('') + '</div>';
     }
+    const climate = climateRows(id);
+    if (interactive && (climate || match(lightSeed, id).length)) {
+      out += btn('controls:' + id + ':all', 'Room controls', 'pwr-btn pwr-btn--primary wide control3d');
+    }
     out += head('Lighting') + block(line(ic('bulb', 18), summary(id, false)) + devices(id));
     if (!insideView && available(id).some(i => located.has(i))) {
       out += btn('fixtures9', ic('target', 16) +
         (viewLayer === 'light' && pinsOn ? 'Hide fixture labels' : 'Show fixtures in 3D'), 'soft wide fixturesBtn9');
     }
-    if (current(id)) out += head('Climate') + block(line('Room temperature', current(id) + 'C'));
+    if (climate || current(id)) out += head('Climate') +
+      block((current(id) ? line('Room temperature', current(id) + 'C') : '') + climate);
+    else if (!climateReady && !waiting) out += note('Climate unavailable');
     // Derive cameras, virtual walkthroughs and transitions from this export.
     // Exclude the standalone app's device pages and mock status text.
     const links = document.createElement('template');
@@ -209,13 +248,21 @@
     block(line('Room labels', toggle('pins', pinsOn, 'Room labels')) +
       line('Reduce motion', toggle('reduce9', reduced, 'Reduce motion'), 'separate')) +
     head('Explore') + note('Drag to rotate, pinch or scroll to zoom, and select a room to look inside. Press Esc to step back.') +
-    head('Read only') + note('Amber markers count lights reporting on. Offline lights are excluded. Fixture locations and illumination are approximate. Temperatures average online sensors in each room. Scenes are previews.')];
+    head(interactive ? 'Room controls' : 'Read only') + note('Amber markers count lights reporting on. Offline lights are excluded. Fixture locations and illumination are approximate. Temperatures average online sensors in each room. Scenes are previews.')];
   panel = () => page === 'room' ? roomDetail(room) : page === 'prefs' ? prefs9() : roomIndex9();
 
   applyReadings({ loading: true });
   let previous = '';
   window.addEventListener('message', event => {
-    if (event.source !== parent || event.data?.type !== 'home3d:state') return;
+    if (event.source !== parent) return;
+    if (event.data?.type === 'home3d:init') {
+      const rooms = names.map(id => ({
+        id, name: byName(id), lights: slots.filter(slot => slot.id === id).map(slot => slot.label),
+      }));
+      parent.postMessage({ type: 'home3d:catalog', rooms }, '*');
+      return;
+    }
+    if (event.data?.type !== 'home3d:state') return;
     const { data, theme } = event.data;
     const next = JSON.stringify([data, theme]);
     if (previous === next) return;
