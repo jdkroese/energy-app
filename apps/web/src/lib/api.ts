@@ -106,6 +106,15 @@ import type {
   IrrigationZoneDetailResponse,
   IrrigationLever,
   RainbirdIntegrationStatus,
+  LocksResponse,
+  LockView,
+  LockCommandAction,
+  LockPending,
+  LoqedIntegrationStatus,
+  LoqedDiscovered,
+  LoqedTestResult,
+  LoqedLockInput,
+  LoqedLockConfigView,
   WaterResponse,
   WaterHistoryResponse,
   WaterHistoryRange,
@@ -645,6 +654,20 @@ export const api = {
       delJSON<{ ok: boolean }>(`/api/lights/schedules/${enc(id)}`),
   },
 
+  /* ---- LOQED door locks (docs/55): read any signed-in; lock = any role incl. kiosk;
+   * unlock/open = admin only + confirm:true (enforced server-side too). ---- */
+  locks: {
+    list: () => getJSON<LocksResponse>("/api/locks"),
+    // `fresh` busts the 1.5 s GET de-dupe window so the post-command 1 s confirm poll sees new state.
+    get: (id: string, fresh = false) =>
+      getJSON<LockView>(`/api/locks/${enc(id)}${fresh ? `?_=${Date.now()}` : ""}`),
+    command: (id: string, action: LockCommandAction, confirm?: boolean) =>
+      postJSON<{ accepted: boolean; pending: LockPending }>(
+        `/api/locks/${enc(id)}/command`,
+        confirm ? { action, confirm: true } : { action },
+      ),
+  },
+
   /* ---- Sonos speakers + house alarm (Phase 1); writes are admin ---- */
   speakers: {
     list: () => getJSON<SpeakersResponse>("/api/speakers"),
@@ -1132,6 +1155,21 @@ export const api = {
       ),
     disconnectRainbird: () =>
       delJSON<{ ok: boolean }>("/api/integrations/rainbird"),
+
+    // LOQED smart locks (docs/55). Reads any signed-in; discover/test/upsert/remove admin-only.
+    // Secrets are write-only (omit a field to keep the stored one).
+    loqedStatus: () => getJSON<LoqedIntegrationStatus>("/api/integrations/loqed"),
+    loqedDiscover: () =>
+      postJSON<{ bridges: LoqedDiscovered[] }>("/api/integrations/loqed/discover", {}),
+    loqedTest: (host: string, bridgeKey?: string) =>
+      postJSON<LoqedTestResult>("/api/integrations/loqed/test", { host, bridgeKey }),
+    loqedSave: (id: string, lock: LoqedLockInput) =>
+      putJSON<{ ok: boolean; lock: LoqedLockConfigView }>(
+        `/api/integrations/loqed/locks/${enc(id)}`,
+        lock,
+      ),
+    loqedRemove: (id: string) =>
+      delJSON<{ ok: boolean }>(`/api/integrations/loqed/locks/${enc(id)}`),
 
     // BI-WATER / Contazara water meter (docs/52). Admin-only; password is
     // write-only (omit to keep the stored one, same convention as Rain Bird).

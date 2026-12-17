@@ -18,6 +18,8 @@ export function deviceHrefFor(subsystemKey: string, id: string): string | null {
       return '/devices?type=blinds';
     case 'speakers':
       return '/devices?type=speakers';
+    case 'locks':
+      return '/devices?type=locks';
     case 'irrigation':
       return '/irrigation';
     case 'inverters':
@@ -33,6 +35,7 @@ export function connectorHref(key: string): { href: string; label: string } {
   if (key === 'irrigation') return { href: '/irrigation', label: 'Open Irrigation' };
   if (key === 'lighting') return { href: '/devices?type=lighting', label: 'Open Lighting' };
   if (key === 'blinds') return { href: '/devices?type=blinds', label: 'Open Blinds' };
+  if (key === 'locks') return { href: '/devices?type=locks', label: 'Open Doors' };
   // Connectors whose credentials/health live in Settings → Connections.
   return { href: '/settings', label: 'Open Settings · Connections' };
 }

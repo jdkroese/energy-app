@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { ScreenHeader } from '../components/ui';
 import { ThemeToggle } from '../components/shell/ThemeToggle';
 import { WaterPill } from '../components/shell/WaterPill';
+import { DoorsPill } from '../components/shell/DoorsPill';
 
 /**
  * Mobile screen header (eyebrow + h1), matching the *-mobile mockups.
@@ -29,6 +30,7 @@ export function MobileHeader({ eyebrow, title, right }: { eyebrow: ReactNode; ti
         <>
           <ThemeToggle />
           <WaterPill compact />
+          <DoorsPill compact />
           {right}
         </>
       }

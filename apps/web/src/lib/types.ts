@@ -1411,6 +1411,102 @@ export interface IrrigationZoneDetailResponse {
 export type IrrigationLever = "run" | "stop" | "rainDelay";
 
 /** Rain Bird integration status (host + whether a password is set; never the value). */
+/* ---- LOQED smart locks (docs/55) — mirrors apps/api/src/connectors/loqed + routes/locks.ts.
+ * Secrets never reach the client: the integration config only reports hasKeySecret / hasBridgeKey. */
+
+export type LockBolt = 'open' | 'day_lock' | 'night_lock' | 'unknown';
+export type LockCommandAction = 'lock' | 'unlock' | 'open';
+export type LockKeyStatus = 'untested' | 'ok' | 'rejected';
+
+export interface LockPending {
+  target: LockBolt;
+  command: LockCommandAction;
+  byName: string;
+  at: number;
+  until: number;
+}
+
+export interface LockView {
+  id: string;
+  name: string;
+  host: string;
+  mac: string;
+  /** Bridge reachable AND the lock reports online (and Bluetooth not lost). */
+  online: boolean;
+  bridgeReachable: boolean;
+  bolt: LockBolt;
+  /** Target while the bolt is moving. */
+  transition?: LockBolt;
+  battery: number | null;
+  batteryType: string | null;
+  wifi: number | null;
+  /** -1 = the bridge lost the lock over Bluetooth. */
+  ble: number | null;
+  lastChangeAt: number | null;
+  lastChangeBy?: string;
+  pending?: LockPending;
+  canCommand: boolean;
+  keyStatus: LockKeyStatus;
+  webhook: { registered: boolean; url: string; lastReceivedAt?: number };
+  lastError?: string;
+}
+
+export interface LocksResponse {
+  connected: boolean;
+  context: { deviceCount: number };
+  locks: LockView[];
+}
+
+export interface LoqedLockConfigView {
+  id: string;
+  name: string;
+  host: string;
+  mac: string;
+  hasKeySecret: boolean;
+  hasBridgeKey: boolean;
+  keyLocalId: number | null;
+  keyNames: Record<string, string>;
+  keyStatus: LockKeyStatus;
+  bridgeReachable: boolean;
+  online: boolean;
+  canCommand: boolean;
+  webhook: { registered: boolean; url: string; lastReceivedAt?: number };
+  lastError: string | null;
+}
+
+export interface LoqedIntegrationStatus {
+  connected: boolean;
+  locks: LoqedLockConfigView[];
+}
+
+export interface LoqedDiscovered {
+  host: string;
+  mac: string;
+  bolt: LockBolt;
+  lockOnline: boolean;
+  battery: number | null;
+  configured: boolean;
+}
+
+export interface LoqedTestResult {
+  reachable: boolean;
+  mac?: string;
+  bolt?: LockBolt;
+  lockOnline?: boolean;
+  battery?: number | null;
+  bridgeKey?: 'ok' | 'rejected' | 'invalid';
+  error?: string;
+}
+
+export interface LoqedLockInput {
+  name: string;
+  host: string;
+  keySecret?: string;
+  keyLocalId?: number | null;
+  bridgeKey?: string;
+  keyNames?: Record<string, string>;
+}
+
 export interface RainbirdIntegrationStatus {
   ts: string;
   connected: boolean;

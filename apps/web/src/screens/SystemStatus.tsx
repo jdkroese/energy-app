@@ -15,6 +15,7 @@ import type {
   AlertsResponse,
   ControlStatus,
   InvertersResponse,
+  LocksResponse,
 } from '../lib/types';
 import {
   subsystemRollup,
@@ -22,6 +23,7 @@ import {
   lightHealth,
   blindHealth,
   speakerHealth,
+  lockHealth,
   irrigationHealth,
   batteryHealth,
   circuitHealth,
@@ -30,6 +32,7 @@ import {
   type RollupInput,
   type HealthState,
 } from '../lib/health';
+import { lockStatus } from '../lib/lockUi';
 import { Card, StatusDot, Eyebrow, Icon, EmptyState, Button, Modal } from '../components/ui';
 import {
   SystemHealthBanner,
@@ -103,6 +106,7 @@ export function SystemStatus({ ctx }: { ctx: ShellContext }) {
   const { data: lights } = usePolling<LightsResponse>(api.lights.list, POLL_MS);
   const { data: blinds } = usePolling<BlindsResponse>(api.blinds.list, POLL_MS);
   const { data: speakers } = usePolling<SpeakersResponse>(api.speakers.list, POLL_MS);
+  const { data: locks } = usePolling<LocksResponse>(api.locks.list, POLL_MS);
   const { data: irrigation } = usePolling<IrrigationResponse>(api.irrigation.list, POLL_MS);
   const { data: batteries } = usePolling<BatteriesResponse>(api.batteries, POLL_MS);
   const { data: configured } = usePolling<ConfiguredResponse>(api.devices.configured, POLL_MS);
@@ -215,6 +219,21 @@ export function SystemStatus({ ctx }: { ctx: ShellContext }) {
     if (speakers.enabled && devs.length > 0) subsystems.push({ key: 'speakers', icon: 'speaker', name: 'Speakers', rollup, chips });
   }
 
+  // Doors (LOQED locks, docs/55) — per-lock chips: state · battery · Bluetooth signal.
+  if (locks && locks.connected && locks.locks.length > 0) {
+    const devs = [...locks.locks].sort((a, b) => a.name.localeCompare(b.name));
+    const items: RollupInput[] = devs.map((d) => ({ id: d.id, name: d.name, health: lockHealth(d) }));
+    const rollup = subsystemRollup(items, {});
+    const chips: DeviceChip[] = devs.map((d) => {
+      const h = lockHealth(d);
+      const parts = [lockStatus(d).word];
+      if (d.battery !== null) parts.push(`${d.battery}%`);
+      if (d.ble !== null && d.ble >= 0) parts.push(`BLE ${d.ble}%`);
+      return { id: d.id, name: d.name, state: h.state, telemetry: d.online ? parts.join(' · ') : undefined, reason: h.reason };
+    });
+    subsystems.push({ key: 'locks', icon: 'lock', name: 'Doors', rollup, chips });
+  }
+
   // Irrigation
   if (irrigation) {
     const devs = [...irrigation.zones].sort((a, b) => a.name.localeCompare(b.name));
@@ -287,6 +306,7 @@ export function SystemStatus({ ctx }: { ctx: ShellContext }) {
   if (lights) tiles.push(subTile('lighting', 'Lighting', 'lightbulb', lights.connected, lights.fleetError, lights.devices.filter((d) => d.online).length, lights.devices.length));
   if (blinds) tiles.push(subTile('blinds', 'Blinds', 'blinds', blinds.connected, blinds.fleetError, blinds.devices.filter((d) => d.online).length, blinds.devices.length));
   if (speakers) tiles.push(subTile('speakers', 'Speakers', 'speaker', speakers.enabled, speakers.lastError, speakers.speakers.filter((d) => d.online).length, speakers.speakers.length));
+  if (locks && locks.connected) tiles.push(subTile('locks', 'Doors', 'lock', true, null, locks.locks.filter((d) => d.online).length, locks.locks.length));
   if (irrigation) tiles.push(subTile('irrigation', 'Irrigation', 'droplet', irrigation.connected, irrigation.lastError, irrigation.zones.filter((z) => z.available).length, irrigation.zones.length));
   // Solar inverters — night sleep is expected (green), only a daylight miss is a fault.
   if (inverters && inverters.count > 0) {

@@ -17,6 +17,7 @@ import type {
   LightUnit,
   BlindUnit,
   SonosSpeaker,
+  LockView,
   IrrigationZone,
   BatteryDetail,
   ConfiguredDeviceView,
@@ -117,6 +118,17 @@ export function blindHealth(d: BlindUnit): Health {
 /** Speakers — SonosSpeaker. */
 export function speakerHealth(d: SonosSpeaker): Health {
   if (!d.online) return { state: 'offline', reason: 'Offline' };
+  return { state: 'ok', reason: 'Online' };
+}
+
+/** Door locks (docs/55) — LockView. Offline = bridge down / lock out of range; a weak battery
+ *  or Bluetooth link is a warning (the bolt state itself is not "health"). */
+export function lockHealth(d: LockView): Health {
+  if (!d.bridgeReachable) return { state: 'offline', reason: 'Bridge unreachable' };
+  if (!d.online) return { state: 'offline', reason: d.ble === -1 ? 'Out of Bluetooth range' : 'Lock offline' };
+  if (d.battery !== null && d.battery <= 10) return { state: 'error', reason: `Battery critical (${d.battery}%)` };
+  if (d.battery !== null && d.battery <= 20) return { state: 'warning', reason: `Battery low (${d.battery}%)` };
+  if (d.ble !== null && d.ble >= 0 && d.ble < 30) return { state: 'warning', reason: `Weak Bluetooth (${d.ble}%)` };
   return { state: 'ok', reason: 'Online' };
 }
 

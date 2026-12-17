@@ -22,6 +22,7 @@ import { combinedSoc, deriveVerdict } from '../../components/energy/VerdictHero'
 import { aggregateDay, eur } from '../../lib/dayMetrics';
 import { HomeSceneBuilder } from '../../components/home/HomeSceneBuilder';
 import { BigToggle } from './TabletLights';
+import { DoorsTile } from './TabletDoors';
 import { OrderStatusCard, QuickAddGrid, TonightCard, WeekStrip, useTonight } from './kitchenWidgets';
 
 /* ============================================================================
@@ -49,7 +50,7 @@ function toFlow(d: LiveResponse): FlowData {
 
 const bandWord = (b: string) => (b === 'P1' ? 'peak' : b === 'P2' ? 'shoulder' : 'off-peak');
 
-export function TabletHome() {
+export function TabletHome({ onOpenDoors }: { onOpenDoors?: () => void } = {}) {
   const { user } = useAuth();
   const isAdmin = user?.role === 'admin';
   const tonight = useTonight();
@@ -85,6 +86,9 @@ export function TabletHome() {
 
       {/* scenes */}
       <ScenesRow isAdmin={isAdmin} />
+
+      {/* doors (LOQED, docs/55): lock-only on the wall — renders nothing until a lock is set up */}
+      {onOpenDoors && <DoorsTile onOpen={onOpenDoors} />}
 
       {/* favorites */}
       <FavoritesGrid />
