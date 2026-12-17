@@ -9,11 +9,13 @@ export function updateUpperFloor(source: string, cabinet: string) {
   // Change the builder before it emits meshes, door trim and walk barriers.
   // Use the old front's endpoints as the datum for the recessed joinery.
   const front = falseFront.exec(source);
-  if (!front || !innerDoor.test(source) || !oldWardrobe.test(source)) {
+  if (!source.includes('function villa(){') || !front || !innerDoor.test(source) || !oldWardrobe.test(source)) {
     throw new Error('The upper floor does not match the approved model.');
   }
-  const updated = source.replace(innerDoor, '').replace(falseFront, '').replace(oldWardrobe, () =>
-    `\n${cabinet}\nslidingWardrobe(M(${front[1]}), M(${front[2]}), sign, UP);\n`);
+  const updated = source
+    .replace('function villa(){', start => `${start}\n${cabinet}\n`)
+    .replace(innerDoor, '').replace(falseFront, '').replace(oldWardrobe, () =>
+      `\nslidingWardrobe(M(${front[1]}), M(${front[2]}), sign, UP);\n`);
   // On narrow screens the default labels sit across both wardrobes. Prefer
   // the existing below-pin position, still subject to the collision checks.
   return updated.replace('for(let [dx,dy] of offsets){',
