@@ -6,6 +6,7 @@ import { probeAll } from './health-probe';
 import { getMonitoredBreaker } from '../connectors/tuya-voltage';
 import { expectMeaningfulProductionNow } from '../solar-daylight';
 import * as store from '../store';
+import * as loqed from '../connectors/loqed';
 import { activeWaterAlerts } from '../control/water-detectors';
 
 export type Severity = 'danger' | 'warning' | 'info' | 'ok';
@@ -48,6 +49,8 @@ const RULE_META: Record<string, { icon: string; label: string }> = {
   'rule-water-daily-spike': { icon: 'droplets', label: 'Unexplained daily water spike' },
   'rule-water-monthly-budget': { icon: 'droplets', label: 'On track to exceed monthly water budget' },
   'rule-water-meter-silent': { icon: 'wifi-off', label: 'Water meter not reporting' },
+  'rule-lock-offline': { icon: 'lock', label: 'Door lock offline or out of Bluetooth range' },
+  'rule-lock-battery': { icon: 'battery-warning', label: 'Door lock battery low' },
 };
 
 /** critical/high water-detector severity → the classic Alert 'danger'/'warning' scale. */
@@ -589,6 +592,40 @@ export async function evaluateLiveAlerts(): Promise<Alert[]> {
       status: 'new',
       rule: wa.rule,
     });
+  }
+
+  // ---- LOQED door locks (docs/55) -------------------------------------------------
+  // Read from the connector's cache (kept fresh by its own 30 s poll) — no I/O here. offline is
+  // debounced ~3 ticks in the alert loop; battery ≤20 % warns, ≤10 % is danger.
+  for (const lk of loqed.getLocksSnapshot()) {
+    if (ruleEnabled('rule-lock-offline') && (!lk.bridgeReachable || !lk.online)) {
+      const why = !lk.bridgeReachable ? 'its bridge is unreachable on the network' : lk.ble === -1 ? 'the bridge lost it over Bluetooth' : 'it reports offline';
+      live.push({
+        id: `lock-offline-${lk.id}`,
+        severity: 'warning',
+        icon: 'lock',
+        title: `${lk.name} lock offline`,
+        sub: `${lk.name} can't be controlled right now: ${why}. Check the bridge power and Wi-Fi.`,
+        device: lk.name,
+        ts: now,
+        status: 'new',
+        rule: 'rule-lock-offline',
+      });
+    }
+    if (ruleEnabled('rule-lock-battery') && lk.battery !== null && lk.battery <= 20) {
+      const danger = lk.battery <= 10;
+      live.push({
+        id: `lock-battery-${lk.id}-${danger ? 'crit' : 'low'}`,
+        severity: danger ? 'danger' : 'warning',
+        icon: 'battery-warning',
+        title: `${lk.name} lock battery ${danger ? 'critical' : 'low'}`,
+        sub: `${lk.name} battery is at ${lk.battery}%. Replace or recharge it soon.`,
+        device: lk.name,
+        ts: now,
+        status: 'new',
+        rule: 'rule-lock-battery',
+      });
+    }
   }
 
   return live;

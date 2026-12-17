@@ -46,6 +46,8 @@ const DEBOUNCE_RULES = new Set([
   // breaker-trip. Sonnen-fault is debounced ~3 ticks (below).
   'rule-tesla-solar-dark',
   'rule-sonnen-fault',
+  // A door lock / its bridge dropping for a single poll (Wi-Fi/BLE blip) must not page: ~3 ticks.
+  'rule-lock-offline',
 ]);
 const DEBOUNCE_MIN_STREAK = 2;
 // Per-rule streak overrides (ticks) where the default 2 (~75s) is too jumpy. The inverter
@@ -62,6 +64,7 @@ const DEBOUNCE_STREAK_OVERRIDE: Record<string, number> = {
   // A real battery fault should page fast, but survive a single garbage ic_status read:
   // require ~3 consecutive ticks (~2 min).
   'rule-sonnen-fault': 3,
+  'rule-lock-offline': 3,
 };
 
 let timer: ReturnType<typeof setInterval> | null = null;

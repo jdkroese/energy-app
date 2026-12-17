@@ -14,6 +14,7 @@ import { getBlinds } from './routes/blinds';
 import { getConfigured } from './routes/discovered';
 import { getBatteries } from './routes/batteries';
 import { getLive } from './routes/live';
+import { lockConfigs } from './connectors/loqed';
 
 /** What we resolve for each device id. `type` is a routing hint for the client. */
 export interface DeviceIndexEntry {
@@ -96,6 +97,10 @@ async function build(): Promise<DeviceIndex> {
   // Grid breaker from /api/live — { breaker: { id, name } } (or null when unmonitored).
   const breaker = (liveRes as { breaker?: DeviceRow | null } | null)?.breaker;
   if (breaker) add(idx, breaker.id, breaker.name, 'grid');
+
+  // LOQED smart locks (docs/55) — config-only (no I/O), so event rows show "Front door" and link
+  // to /devices?type=locks. Locks are NOT in /api/devices; this is purely a name lookup.
+  for (const l of lockConfigs()) add(idx, l.id, l.name, 'locks');
 
   return idx;
 }

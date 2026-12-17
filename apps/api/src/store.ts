@@ -558,6 +558,55 @@ export function pruneLog<T extends { ts: number }>(
 // state PERSISTS across restarts (a deploy resumes where it left off); a fresh install
 // with no state defaults to disarmed, and ENERGY_BOOT_DISARMED=1 forces a safe boot.
 
+/** One LOQED lock + its bridge (docs/55). keySecret / bridgeKey are SECRETS — never leave the server. */
+export interface LoqedLockConfig {
+  /** `loqed-<bridge_mac_wifi>` — stable across DHCP moves. */
+  id: string;
+  /** Owner-given, e.g. "Front door". */
+  name: string;
+  /** Bridge IP. */
+  host: string;
+  /** bridge_mac_wifi, lowercase hex, no separators. */
+  mac: string;
+  /** base64 — SECRET. */
+  keySecret?: string;
+  /** 0..254. */
+  keyLocalId?: number;
+  /** base64 (single or double) — SECRET. */
+  bridgeKey?: string;
+  /** key_local_id → label for event attribution ("Joris phone"). */
+  keyNames?: Record<string, string>;
+}
+
+/** Drop malformed LOQED lock entries on load (defensive hydrate). */
+function hydrateLoqed(raw: unknown): { locks: LoqedLockConfig[] } | null {
+  const locks = (raw as { locks?: unknown } | null | undefined)?.locks;
+  if (!Array.isArray(locks)) return null;
+  const out: LoqedLockConfig[] = [];
+  for (const l of locks as Partial<LoqedLockConfig>[]) {
+    if (!l || typeof l !== "object") continue;
+    if (typeof l.id !== "string" || !l.id || typeof l.host !== "string" || !l.host) continue;
+    if (typeof l.mac !== "string" || !l.mac) continue;
+    const e: LoqedLockConfig = {
+      id: l.id,
+      name: typeof l.name === "string" && l.name.trim() ? l.name : "Door",
+      host: l.host,
+      mac: l.mac,
+    };
+    if (typeof l.keySecret === "string" && l.keySecret) e.keySecret = l.keySecret;
+    if (typeof l.keyLocalId === "number" && Number.isInteger(l.keyLocalId) && l.keyLocalId >= 0 && l.keyLocalId <= 254)
+      e.keyLocalId = l.keyLocalId;
+    if (typeof l.bridgeKey === "string" && l.bridgeKey) e.bridgeKey = l.bridgeKey;
+    if (l.keyNames && typeof l.keyNames === "object") {
+      const kn: Record<string, string> = {};
+      for (const [k, v] of Object.entries(l.keyNames)) if (typeof v === "string" && v.trim()) kn[k] = v;
+      if (Object.keys(kn).length) e.keyNames = kn;
+    }
+    out.push(e);
+  }
+  return { locks: out };
+}
+
 /** Third-party integration credentials/config (set in Settings; env is a fallback). */
 export interface IntegrationsState {
   intesis: { username: string; password: string } | null;
@@ -572,6 +621,9 @@ export interface IntegrationsState {
   /** Rain Bird LNK / LNK2 irrigation controller (LAN-local SIP). Host defaults to the
    *  known module IP; the password is REQUIRED and persisted here (never in the repo). */
   rainbird?: { host?: string; password?: string } | null;
+  /** LOQED smart locks (docs/55) — one entry per lock/bridge. A lock with only a host is
+   *  READ-ONLY (status + poll); keySecret+keyLocalId enable commands; bridgeKey enables webhooks. */
+  loqed?: { locks: LoqedLockConfig[] } | null;
   /** Tuya Cloud project (datacenter region + Access ID/Secret). Unlocks the
    *  whole linked device fleet — lights first, more categories to come.
    *  `localControl` is the reversible Settings toggle for LOCAL (LAN) control
@@ -2142,6 +2194,9 @@ export const DEFAULT_RULES: RuleState[] = [
   // Sonnen reports a hardware/comms FAULT (ic_status red LED / DC-shutdown / error code) —
   // distinct from rule-offline (which covers plain unreachability). Debounced ~3 ticks.
   { id: "rule-sonnen-fault", enabled: true },
+  // ---- LOQED smart locks (docs/55): bridge unreachable / lock offline / BLE lost, and low battery. ----
+  { id: "rule-lock-offline", enabled: true },
+  { id: "rule-lock-battery", enabled: true },
 ];
 
 /** Grid-voltage monitor defaults — ENABLED, band 190–240 V, breaker auto-picked. */
@@ -2936,6 +2991,8 @@ function hydrate(raw: unknown): StoreSchema {
       ...(p.integrations?.rainbird
         ? { rainbird: p.integrations.rainbird }
         : {}),
+      // LOQED locks (docs/55): drop malformed entries, keep the rest across restarts.
+      ...(p.integrations?.loqed ? { loqed: hydrateLoqed(p.integrations.loqed) } : {}),
       ...(p.integrations?.tuya ? { tuya: p.integrations.tuya } : {}),
       // Carry over Sungrow dongle IPs + the iSolarCloud (docs/44) credentials so a
       // configured solar integration survives a restart/deploy.
