@@ -1615,7 +1615,7 @@ function LoqedConnection({ first, open, onToggle }: { first?: boolean; open: boo
                         <span className="pwr-mono" style={{ color: 'var(--text-1)' }}>{b.host}</span>
                         <span className="pwr-mono" style={{ color: 'var(--text-3)' }}> · {b.mac} · {b.lockOnline ? b.bolt.replace('_', ' ') : 'lock offline'}</span>
                       </div>
-                      {b.configured ? (
+                      {b.configured || locks.some((l) => l.mac === b.mac) ? (
                         <span style={{ fontSize: 11.5, color: 'var(--text-3)' }}>Added</span>
                       ) : (
                         <Button size="sm" variant="secondary" onClick={() => setDrafts((ds) => ds.some((x) => x.host === b.host) ? ds : [...ds, { id: `new-${b.mac}`, host: b.host }])}>Add</Button>

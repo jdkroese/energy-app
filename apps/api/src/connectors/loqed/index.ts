@@ -93,6 +93,7 @@ const POLL_MS = 30_000;
 const PENDING_POLL_MS = 1000;
 const PENDING_TTL_MS = 20_000;
 const WEBHOOK_ENSURE_MS = 30 * 60_000;
+const WEBHOOK_RETRY_MS = 2 * 60_000;
 const WEBHOOK_TOLERANCE_SEC = 30;
 const RATE_LIMIT = 6;
 
@@ -300,9 +301,17 @@ const STATE_WORD: Record<BoltState, string> = {
   unknown: 'changed to an unknown state',
 };
 
-function attribution(c: LoqedLockConfig, rt: Runtime, keyId: number | null | undefined, fromWebhook: boolean): string {
+function attribution(
+  c: LoqedLockConfig,
+  rt: Runtime,
+  next: BoltState,
+  keyId: number | null | undefined,
+  fromWebhook: boolean,
+): string {
+  // Credit the app only when the new state is what its pending command asked for — someone
+  // turning the lock by hand during the 20 s pending window must not be logged as "via app".
   const p = rt.view.pending;
-  if (p) return `via app (${p.byName})`;
+  if (p && pendingSatisfied(p, { ...rt.view, bolt: next }, pendingFrom.get(c.id))) return `via app (${p.byName})`;
   if (keyId !== null && keyId !== undefined && c.keyNames?.[String(keyId)]) return c.keyNames[String(keyId)];
   if (keyId !== null && keyId !== undefined && keyId === c.keyLocalId) return 'Home app';
   if (keyId === null || keyId === undefined) return fromWebhook ? 'at the door' : 'source unknown';
@@ -318,7 +327,7 @@ function recordBolt(
 ): void {
   const v = rt.view;
   const prev = v.bolt;
-  const by = attribution(c, rt, keyId, via === 'webhook');
+  const by = attribution(c, rt, next, keyId, via === 'webhook');
   v.bolt = next;
   v.lastChangeAt = Date.now();
   v.lastChangeBy = by;
@@ -591,6 +600,8 @@ export async function ensureWebhooks(c: LoqedLockConfig): Promise<void> {
   } catch (e) {
     rt.view.webhook.registered = false;
     rt.view.lastError = `Webhook setup failed: ${errMsg(e)}`;
+    // Retry in ~2 min rather than waiting out the full 30 min re-ensure interval.
+    rt.lastWebhookEnsureAt = Date.now() - WEBHOOK_ENSURE_MS + WEBHOOK_RETRY_MS;
   }
 }
 
