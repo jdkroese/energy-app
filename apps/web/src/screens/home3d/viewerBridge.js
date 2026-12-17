@@ -198,6 +198,8 @@
     if (extras) out += head('Other devices') + block(extras);
     for (const floor of new Set(names.map(id => R[id][1]))) {
       const group = names.filter(id => R[id][1] === floor && filter(id));
+      // The WC is a viewing destination only. Keep it out of the device catalogue.
+      if (floor === 1 && R.guestwc && tab === 'all') group.push('guestwc');
       if (!group.length) continue;
       out += '<section class="idxGroup9">' + head(floorWord(floor)) + group.map(id =>
         '<div class="idxRow9" data-name="' + safe(byName(id).toLowerCase()) + '">' +
