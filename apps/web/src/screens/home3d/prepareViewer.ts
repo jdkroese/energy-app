@@ -8,6 +8,8 @@ import { updateMainSuite } from './suiteLayout';
 import cabinet from './slidingWardrobe.js?raw';
 import tableTennis from './tableTennis.js?raw';
 import { updateUpperFloor } from './upperFloor';
+import livingRoom from './livingRoom.js?raw';
+import { updateLivingRoom } from './livingLayout';
 
 // Only the approved export can run in the frame. The API checks the same
 // digest before saving and serving. Never accept arbitrary HTML or a URL.
@@ -28,7 +30,7 @@ export async function prepareViewer(bytes: ArrayBuffer) {
   // The pinned, offline renderer uses an IIFE. Install its data adapter
   // inside that scope before the first frame so sample states never render.
   const model = new TextDecoder().decode(bytes);
-  const source = updateMainSuite(updateUpperFloor(model, cabinet), suite);
+  const source = updateLivingRoom(updateMainSuite(updateUpperFloor(model, cabinet), suite), livingRoom);
   const start = source.lastIndexOf('\nstart();');
   if (start < 0 || !source.includes(utilityCabinet) || !source.includes(terracePots)) {
     throw new Error('The model could not start.');
