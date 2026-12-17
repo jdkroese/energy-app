@@ -1,6 +1,8 @@
 /// <reference types="vite/client" />
 import bridge from './viewerBridge.js?raw';
 import styles from './viewer.css?raw';
+import cabinet from './slidingWardrobe.js?raw';
+import { updateUpperFloor } from './upperFloor';
 
 // Only the approved export can run in the frame. The API checks the same
 // digest before saving and serving. Never accept arbitrary HTML or a URL.
@@ -17,7 +19,7 @@ export async function prepareViewer(bytes: ArrayBuffer) {
   }
   // The pinned, offline renderer uses an IIFE. Install its data adapter
   // inside that scope before the first frame so sample states never render.
-  const source = new TextDecoder().decode(bytes);
+  const source = updateUpperFloor(new TextDecoder().decode(bytes), cabinet);
   const start = source.lastIndexOf('\nstart();');
   if (start < 0) throw new Error('The model could not start.');
   const header = '<meta http-equiv="Content-Security-Policy" content="' + policy + '">';
