@@ -276,6 +276,7 @@ import { startLoqedCoordinator } from "./connectors/loqed";
 import { resumeAlarm } from "./control/alarm";
 import * as notify from "./notify";
 import { startAlertLoop } from "./alert-loop";
+import { createHome3dRouter } from "./routes/home-3d";
 import { authRouter, provisionKiosk } from "./routes/auth";
 import {
   listHomeScenes,
@@ -376,6 +377,7 @@ app.get("/api/spotify/callback", (req: Request, res: Response) => {
 
 // --- Everything below this line requires a valid session ---
 app.use(requireAuth);
+app.use("/api/home-3d", createHome3dRouter());
 
 // ---- Kitchen Hub (Cooking + Groceries, docs/38 + docs/39) ----
 // Reads + household mutations are any-authed (any household member plans dinners);

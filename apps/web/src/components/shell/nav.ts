@@ -17,6 +17,7 @@ export interface NavItem {
 export const NAV_TOP: NavItem[] = [
   { to: '/', label: 'Live', icon: 'activity' },
   { to: '/reports', label: 'Reports', icon: 'chart-column' },
+  { to: '/3d-home', label: '3D Home', icon: 'box' },
 ];
 
 /** Devices section — Energy (solar + batteries) + per-category shortcuts, then the all-devices hub.
@@ -103,6 +104,7 @@ const MOBILE_BOTTOM_PATHS = MOBILE_TABS.map((t) => t.to);
 
 /** Grouped destinations in the More sheet (each rendered under a section header). */
 export const MOBILE_MORE_SECTIONS: { title: string; items: NavItem[] }[] = [
+  { title: 'Home', items: NAV_TOP.filter((n) => !MOBILE_BOTTOM_PATHS.includes(n.to)) },
   // Category shortcuts (Energy + the all-devices hub are on the bottom bar already).
   { title: 'Devices', items: NAV_DEVICES.filter((n) => !MOBILE_BOTTOM_PATHS.includes(n.to)) },
   { title: 'Media', items: NAV_MEDIA },

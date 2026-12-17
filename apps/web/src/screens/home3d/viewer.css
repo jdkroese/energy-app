@@ -1,0 +1,21 @@
+/* Only inside the isolated viewer. Surrounding navigation belongs to AppShell. */
+#desk #quick .scene9:disabled {
+  pointer-events: none;
+  cursor: default;
+  opacity: 1;
+  filter: saturate(.8);
+}
+#desk #quick #save9 { font-size: 11px; color: var(--text-3); font-weight: 500; }
+#desk .reading3d { white-space: nowrap; font-size: 14px; color: var(--text-2); }
+#desk .on3d { color: #ffbf57; }
+[data-theme=light] #desk .on3d { color: #966109; }
+#desk .line > span:first-child { overflow-wrap: anywhere; min-width: 0; }
+#pins [data-do^="light:"]:disabled { cursor: default; opacity: 1; }
+@media (min-width: 761px) {
+  #homeMark h1 { display: none; }
+  #top #homeMark + span { border: 0; padding: 0; }
+}
+@media (max-width: 760px) {
+  #desk #quick { margin-right: 68px; }
+  body.open #desk #body { padding-bottom: 76px; }
+}
