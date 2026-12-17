@@ -38,3 +38,24 @@
 #desk .adjust3d span:last-child { color: var(--solar); font-size: 20px; }
 #desk .adjust3d:hover span:first-child { color: var(--solar); }
 #desk .control3d { margin-top: 10px; min-height: 44px; }
+#pins .mark9 .pinName.climate3d {
+  height: 40px;
+  padding: 0 0 0 7px;
+  gap: 7px;
+  text-align: left;
+  line-height: 1.15;
+}
+#pins .climate3d small {
+  display: block;
+  color: #b7cbd0;
+  font-size: 11px;
+  font-weight: 500;
+  margin-top: 2px;
+}
+#pins .mark9 .climate3d .pinStat { min-height: 36px; font-size: 12px; }
+#desk #body .tabs:has([data-do="tab:climate"]) button { padding: 10px 4px; font-size: 12px; }
+@media (max-width: 760px) {
+  #pins .mark9 .pinName.climate3d { padding-left: 5px; gap: 5px; }
+  #pins .climate3d small { font-size: 10px; }
+  #pins .mark9 .climate3d .pinStat { font-size: 11px; }
+}
