@@ -1,11 +1,15 @@
 import type { DeviceView, LightUnit } from '../../lib/types';
 
 type Light = Pick<LightUnit, 'id' | 'name' | 'room' | 'roomName' | 'online' | 'power' | 'brightnessPct'>;
-type Climate = Pick<DeviceView, 'id' | 'name' | 'room' | 'roomName' | 'online' | 'type' | 'currentTempC'>;
+type Climate = Pick<DeviceView, 'id' | 'name' | 'room' | 'roomName' | 'online' | 'type' | 'currentTempC'
+  | 'power' | 'setpointC' | 'mode' | 'floorDemand'> & { token: string };
 
 export interface HomeTelemetry {
   lights: Array<{ room: string; name: string; on: boolean | null; brightness: number | null }> | null;
-  climate: Array<{ room: string; temp: number }> | null;
+  climate: Array<{
+    room: string; token: string; name: string; type: 'heating' | 'cooling'; temp: number | null;
+    online: boolean; power: boolean; target: number | null; mode: string; demand?: boolean | null;
+  }> | null;
   loading: boolean;
 }
 
@@ -34,15 +38,16 @@ export function homeLights(devices: Light[] | null): HomeTelemetry['lights'] {
   });
 }
 
-// Keep each valid reading so the model can group aliases for the same room.
+// Device presence determines coverage. Only fresh measurements contribute to
+// the room average, so an offline unit can still be shown without a stale value.
 export function homeClimate(devices: Climate[] | null): HomeTelemetry['climate'] {
   if (!devices) return null;
   return unique(devices).flatMap(d => {
-    const temp = d.currentTempC;
-    if (!d.online || (d.type !== 'heating' && d.type !== 'cooling') || temp == null || !Number.isFinite(temp)) {
-      return [];
-    }
-    const room = roomOf(d);
-    return room ? [{ room, temp }] : [];
+    if (d.type !== 'heating' && d.type !== 'cooling') return [];
+    return [{
+      room: roomOf(d), token: d.token, name: d.name, type: d.type,
+      online: d.online, power: d.power, target: d.setpointC, mode: d.mode, demand: d.floorDemand,
+      temp: d.online && Number.isFinite(d.currentTempC) ? d.currentTempC : null,
+    }];
   });
 }

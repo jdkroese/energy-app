@@ -29,9 +29,20 @@ function normalize(raw: string) {
     .split(' ').sort().join(' ');
 }
 
+// The climate connectors still use the villa's original zone names. These are
+// whole labels, never substrings. Keep them out of light/group matching.
+const climateZones: Record<string, string[]> = {
+  living: ['Living TV', 'Living dining', 'TV area', 'Dining room', 'Dining'],
+  kitchen: ['Kitchen 1', 'Kitchen 2'],
+  bo: ['Bo bedroom', 'Bo bed'],
+  naoyo: ['Guest upstairs', 'Guest bedroom upstairs', 'Naoyo room'],
+  guest: ['Guest downstairs', 'Guest bedroom downstairs'],
+};
+
 export function linkDevices(rooms: RoomSpec[], lights: LightUnit[], devices: DeviceView[],
   tokenFor: (key: string) => string): Unit[] {
   const aliases = new Map<string, Set<string>>();
+  const zones = new Map<string, Set<string>>();
   const fixtures = new Map<string, Set<string>>();
   function add(map: Map<string, Set<string>>, label: string, id: string) {
     const k = normalize(label);
@@ -42,6 +53,7 @@ export function linkDevices(rooms: RoomSpec[], lights: LightUnit[], devices: Dev
   for (const room of rooms) {
     add(aliases, room.id, room.id);
     add(aliases, room.name, room.id);
+    for (const zone of climateZones[room.id] ?? []) add(zones, zone, room.id);
     for (const light of room.lights) {
       add(fixtures, light, room.id);
       add(fixtures, room.id + ' ' + light, room.id);
@@ -49,16 +61,22 @@ export function linkDevices(rooms: RoomSpec[], lights: LightUnit[], devices: Dev
     }
   }
   function resolve(device: DeviceView | LightUnit, light: boolean) {
-    const clean = (s: string) => s.replace(/^(?:heating|ac unit)\s*[-:]\s*/i, '').trim();
+    const clean = (s: string) => s.replace(/^(?:heating|ac unit)\s*[-:–—·]\s*/i, '').trim();
+    function lookup(raw: string) {
+      const direct = aliases.get(normalize(raw));
+      if (direct || light) return direct;
+      const zone = normalize(clean(raw).replace(/\s+AC\b/i, ''));
+      return aliases.get(zone) ?? zones.get(zone);
+    }
     const label = device.roomName?.trim();
-    const official = label && aliases.get(normalize(label));
+    const official = label && lookup(label);
     if (official) return official.size === 1 ? [...official][0] : OTHER;
     if (device.roomId || label) return OTHER;
     const matches = new Set<string>();
     for (const raw of [device.room, device.name, 'zone' in device ? device.zone : '']) {
       if (!raw) continue;
       const name = clean(raw);
-      for (const id of aliases.get(normalize(name)) ?? []) matches.add(id);
+      for (const id of lookup(name) ?? []) matches.add(id);
       if (light) {
         const fixture = fixtures.get(normalize(name)) ?? fixtures.get(normalize(name.replace(/\s+lights?$/i, '')));
         for (const id of fixture ?? []) matches.add(id);
