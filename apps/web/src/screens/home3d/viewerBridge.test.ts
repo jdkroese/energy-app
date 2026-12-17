@@ -1,5 +1,5 @@
 // The renderer itself is private. Exercise the adapter against a synthetic
-// renderer scope so CI can check the first frame and read-only boundary.
+// renderer scope so CI can check the first frame and navigation-only boundary.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -7,7 +7,8 @@ import { runInNewContext } from 'node:vm';
 
 function viewer() {
   const script = readFileSync(new URL('./viewerBridge.js', import.meta.url), 'utf8');
-  const parent = {};
+  const posts: unknown[] = [];
+  const parent = { postMessage: (msg: unknown) => posts.push(JSON.parse(JSON.stringify(msg))) };
   const actions: string[] = [];
   const cards = Array.from({ length: 5 }, () => ({
     disabled: false, removed: [] as string[],
@@ -37,7 +38,8 @@ function viewer() {
   runInNewContext('"use strict";\n' + script, scope);
   const send = (data: unknown, source = parent) =>
     message({ source, data: { type: 'home3d:state', data, theme: 'light' } });
-  return { scope, send, actions, cards, status };
+  const init = () => message({ source: parent, data: { type: 'home3d:init' } });
+  return { scope, send, actions, cards, status, posts, init };
 }
 
 test('scene previews are disabled and only model navigation is dispatched', () => {
@@ -76,4 +78,29 @@ test('no simulated state on startup or stale readings, and AC geometry keeps its
   assert.equal(scope.climateSeed.length, 0);
   assert.equal(scope.S.hvac.length, 3);
   assert.ok(scope.S.hvac.every(unit => !unit.on));
+});
+
+test('only admins can open controls and the private model can only request navigation', () => {
+  const { scope, send, actions, posts, init } = viewer();
+  init();
+  assert.deepEqual(posts.shift(), { type: 'home3d:catalog', rooms: [
+    { id: 'alpha', name: 'Alpha One', lights: ['Fixture A'] },
+    { id: 'beta', name: 'Beta', lights: ['Fixture B'] },
+  ] });
+  const lights = [{ room: 'alpha', name: 'Fixture A', on: true, token: 'u2' }];
+  send({ lights, admin: false });
+  scope.action('controls:alpha:all');
+  scope.action('light:0');
+  assert.equal(posts.length, 0);
+  send({ lights, admin: true });
+  for (const cmd of ['scene:1', 'hvac:0', 'set9:alpha:0', 'roomLight:alpha', 'light:0', 'controls:beta:climate:u4']) {
+    scope.action(cmd);
+  }
+  assert.deepEqual(actions, []);
+  assert.deepEqual(posts, [
+    { type: 'home3d:open', room: 'alpha', section: 'light' },
+    { type: 'home3d:open', room: 'alpha', section: 'light', token: 'u2' },
+    { type: 'home3d:open', room: 'beta', section: 'climate', token: 'u4' },
+  ]);
+  assert.equal(scope.S.lights[0], 100);
 });
