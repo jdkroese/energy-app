@@ -1117,6 +1117,12 @@ export function startDiscoveryListener(): void {
     } catch {
       continue;
     }
+    // Receive-only: never let this listener be the thing that keeps the process alive. In
+    // production the HTTP server does that, so behaviour is unchanged; but this module opens
+    // the sockets at import time (see Boot below), and without unref() any process that merely
+    // imports it transitively (every test file touching routes/alerts, tuya, lights…) could
+    // never exit on its own.
+    sock.unref();
     sock.on('error', () => {
       try {
         sock.close();
