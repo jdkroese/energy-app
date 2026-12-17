@@ -6,6 +6,7 @@ import styles from './viewer.css?raw';
 import suite from './mainSuite.js?raw';
 import { updateMainSuite } from './suiteLayout';
 import cabinet from './slidingWardrobe.js?raw';
+import tableTennis from './tableTennis.js?raw';
 import { updateUpperFloor } from './upperFloor';
 
 // Only the approved export can run in the frame. The API checks the same
@@ -13,6 +14,7 @@ import { updateUpperFloor } from './upperFloor';
 const digest = 'b7a083dd66841c7b7ad992b5bdbc403935706b73fd08addc9b02f7481f8d17a8';
 // The generic wall cabinet is the insertion point in this exact export.
 const utilityCabinet = 'box(B(-14.807,4.82),Y+.33,.401,1.436,.891,white,9);';
+const terracePots = 'for(let p of [P(923,641),P(966,713)]){pot(p,3.1,.236,.52,0xa56845);spike(p,3.628,.645,0x688147)}';
 const policy = [
   "default-src 'none'", "script-src 'unsafe-inline'", "style-src 'unsafe-inline'",
   'img-src data:', 'font-src data:', "base-uri 'none'", "form-action 'none'",
@@ -28,10 +30,13 @@ export async function prepareViewer(bytes: ArrayBuffer) {
   const model = new TextDecoder().decode(bytes);
   const source = updateMainSuite(updateUpperFloor(model, cabinet), suite);
   const start = source.lastIndexOf('\nstart();');
-  if (start < 0 || !source.includes(utilityCabinet)) throw new Error('The model could not start.');
+  if (start < 0 || !source.includes(utilityCabinet) || !source.includes(terracePots)) {
+    throw new Error('The model could not start.');
+  }
   const header = '<meta http-equiv="Content-Security-Policy" content="' + policy + '">';
   return source.slice(0, start)
     .replace(utilityCabinet, () => equipment)
+    .replace(terracePots, () => tableTennis)
     .replace('<head>', '<head>' + header)
     .replace('</head>', () => '<style>' + styles + '</style></head>') +
     '\n' + bridge + '\n' + views + source.slice(start);
