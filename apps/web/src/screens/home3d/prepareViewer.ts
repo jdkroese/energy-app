@@ -6,6 +6,7 @@ import styles from './viewer.css?raw';
 import suite from './mainSuite.js?raw';
 import { updateMainSuite } from './suiteLayout';
 import cabinet from './slidingWardrobe.js?raw';
+import bathroom from './boBathroom.js?raw';
 import tableTennis from './tableTennis.js?raw';
 import { updateUpperFloor } from './upperFloor';
 import livingRoom from './livingRoom.js?raw';
@@ -32,7 +33,8 @@ export async function prepareViewer(bytes: ArrayBuffer) {
   // The pinned, offline renderer uses an IIFE. Install its data adapter
   // inside that scope before the first frame so sample states never render.
   const model = new TextDecoder().decode(bytes);
-  const living = updateLivingRoom(updateMainSuite(updateUpperFloor(model, cabinet), suite), livingRoom);
+  const upper = updateUpperFloor(model, cabinet, bathroom);
+  const living = updateLivingRoom(updateMainSuite(upper, suite), livingRoom);
   const source = updateOffice(living, lounge);
   const start = source.lastIndexOf('\nstart();');
   if (start < 0 || !source.includes(utilityCabinet) || !source.includes(terracePots)) {
