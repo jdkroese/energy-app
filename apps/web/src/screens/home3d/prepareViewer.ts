@@ -14,6 +14,8 @@ import { updateLivingRoom } from './livingLayout';
 import { updateBasementStairs } from './stairLayout';
 import lounge from './officeLounge.js?raw';
 import { updateOffice } from './officeLayout';
+import breakfast from './breakfastRoom.js?raw';
+import { updateBreakfastRoom } from './breakfastLayout';
 
 // Only the approved export can run in the frame. The API checks the same
 // digest before saving and serving. Never accept arbitrary HTML or a URL.
@@ -36,7 +38,8 @@ export async function prepareViewer(bytes: ArrayBuffer) {
   const model = new TextDecoder().decode(bytes);
   const upper = updateUpperFloor(model, cabinet, bathroom);
   const living = updateLivingRoom(updateMainSuite(upper, suite), livingRoom);
-  const source = updateOffice(updateBasementStairs(living), lounge);
+  const office = updateOffice(updateBasementStairs(living), lounge);
+  const source = updateBreakfastRoom(office, breakfast);
   const start = source.lastIndexOf('\nstart();');
   if (start < 0 || !source.includes(utilityCabinet) || !source.includes(terracePots)) {
     throw new Error('The model could not start.');
