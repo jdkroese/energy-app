@@ -1,5 +1,5 @@
 // F is the salon's local frame. The first axis runs from the patio wall
-// towards the naya, the second from the stair guard to the wide sliders.
+// towards the naya, the second from the stair guard to the garden.
 const [start, end] = patioWall;
 const length = hypot(...sub(end, start)), rotation = angle(start, end);
 const centre = 1.55, width = 1.76, height = 2.4;
@@ -29,6 +29,25 @@ for (const side of [-1, 1]) {
     const handle = leaf(span - .036, z);
     cyl(handle, .87, .012, .36, brass, metal);
     for (const h of [.9, 1.2]) beam(leaf(span - .036), handle, h, .019, .019, brass, metal);
+  }
+}
+
+// Keep the two bays nearest the fireplace. The former third bay and
+// both returns are solid plaster, flush with the existing pink lintel.
+{
+  const [a, b] = nayaWall;
+  const span = hypot(...sub(b, a)), bearing = angle(a, b);
+  const bay = 3.35 / 3, mid = .56 * span - bay / 2;
+  const at = local(lerp(a, b, mid / span), bearing);
+  wall(a, b, 0, 2.95, .27, [[mid / span, 2 * bay, 'entry', 0, 2.5, 2]]);
+  for (const [lo, hi] of [[-mid, -bay], [bay, span - mid]]) {
+    beam(at(lo, -.145), at(hi, -.145), .087, 2.42, .022, rose, plaster);
+  }
+  for (const x of [-.075, .075]) {
+    for (const z of [-.086, .086]) {
+      cyl(at(x, z), .87, .012, .36, brass, metal);
+      for (const h of [.9, 1.2]) beam(at(x, 0), at(x, z), h, .019, .019, brass, metal);
+    }
   }
 }
 

@@ -7,6 +7,7 @@ import { updateLivingRoom } from './livingLayout';
 const room = readFileSync(new URL('./livingRoom.js', import.meta.url), 'utf8');
 const fixture = `
 W([0,0],[0,42],[[.613,1.271,'win',.15,2.3,2]],.26);
+W([0,0],[50,0],[[.56,3.35,'slide',0,2.5,3]],.27);
 paleSeat(F(3.099,1.192),0,1.851,D);
 oldTV();
 for(let x of [3.167,3.589]){pillow(x)}
@@ -19,7 +20,7 @@ const onStairs=(along,across,y)=>abs(across)<.902&&along>-.62&&along<3.87;
 onStairs`;
 
 test('rejects incomplete living room geometry', () => {
-  for (const token of ['win', '3.589', 'bulkhead', 'split', 'above the stair opening', 'along<3.87']) {
+  for (const token of ['win', 'slide', '3.589', 'bulkhead', 'split', 'above the stair opening', 'along<3.87']) {
     assert.throws(() => updateLivingRoom(fixture.replace(token, ''), room), /living room/);
   }
 });
@@ -29,6 +30,8 @@ test('the patio opens between the stair guard and the diagonal TV, with both sof
   const offset = ([x, z]: Point, u: number, v: number, a: number): Point =>
     [x + u * Math.cos(a) - v * Math.sin(a), z + u * Math.sin(a) + v * Math.cos(a)];
   const seats: [Point, number][] = [], doors: [Point, Point][] = [], spots: unknown[] = [];
+  const returns: [number, number][] = [];
+  let nayaLeaves = 0;
   let tv: Point = [0, 0], unit: Point = [0, 0], hearth: Point = [0, 0];
   const source = updateLivingRoom(fixture, room);
   const onStairs = runInNewContext(source, {
@@ -39,8 +42,19 @@ test('the patio opens between the stair guard and the diagonal TV, with both sof
     lerp: ([x, z]: Point, [u, v]: Point, t: number) => [x + t * (u - x), z + t * (v - z)],
     sub: ([x, z]: Point, [u, v]: Point) => [x - u, z - v],
     rose: 1, frame: 2, ink: 3, timber: 4, brass: 5, metal: 6, walnut: 7, plaster: 8, chalk: 9, stone: 10,
-    panes: [], box() {}, beam() {}, cyl() {}, leg() {}, ball() {}, stack() {}, cup() {}, vase() {}, soft() {},
-    wall(_p: Point, _q: Point, _y: number, _h: number, _d: number, [[mid, w, kind]]: [number, number, string][]) {
+    panes: [], box() {}, cyl() {}, leg() {}, ball() {}, stack() {}, cup() {}, vase() {}, soft() {},
+    beam(a: Point, b: Point, y: number, h: number, d: number, colour: number) {
+      if (a[1] === -.145 && colour === 1 && d === .022 && y === .087 && h === 2.42) returns.push([a[0], b[0]]);
+    },
+    wall(_p: Point, q: Point, _y: number, _h: number, _d: number, [[mid, w, kind, , h, count]]: [number, number, string, number, number, number][]) {
+      if (q[0] === 5) {
+        assert.equal(kind, 'entry');
+        assert.equal(h, 2.5);
+        assert.ok(Math.abs(mid * 5 - w / 2 - (.56 * 5 - 3.35 / 2)) < 1e-8);
+        assert.ok(Math.abs(w - 2 * 3.35 / 3) < 1e-8);
+        nayaLeaves += count;
+        return;
+      }
       assert.equal(kind, 'gap');
       assert.ok(mid * 4.2 - w / 2 > .58 && mid * 4.2 + w / 2 < 2.6);
     },
@@ -57,6 +71,8 @@ test('the patio opens between the stair guard and the diagonal TV, with both sof
     },
   });
   assert.equal(doors.length, 2);
+  assert.equal(nayaLeaves, 2);
+  assert.deepEqual(returns.map(span => span.map(x => +x.toFixed(3))), [[0, 1.125], [3.358, 5]]);
   assert.ok(doors.every(([a, b]) => b[0] < a[0]) && doors[1][1][1] - doors[0][1][1] > .6);
   assert.ok(unit[0] < .11 && unit[1] < -.5);
   assert.ok(hearth[0] > 4 && hearth[1] > 3 && tv[0] < 1 && tv[1] > 3);

@@ -11,6 +11,7 @@ import tableTennis from './tableTennis.js?raw';
 import { updateUpperFloor } from './upperFloor';
 import livingRoom from './livingRoom.js?raw';
 import { updateLivingRoom } from './livingLayout';
+import { updateBasementStairs } from './stairLayout';
 import lounge from './officeLounge.js?raw';
 import { updateOffice } from './officeLayout';
 
@@ -35,7 +36,7 @@ export async function prepareViewer(bytes: ArrayBuffer) {
   const model = new TextDecoder().decode(bytes);
   const upper = updateUpperFloor(model, cabinet, bathroom);
   const living = updateLivingRoom(updateMainSuite(upper, suite), livingRoom);
-  const source = updateOffice(living, lounge);
+  const source = updateOffice(updateBasementStairs(living), lounge);
   const start = source.lastIndexOf('\nstart();');
   if (start < 0 || !source.includes(utilityCabinet) || !source.includes(terracePots)) {
     throw new Error('The model could not start.');
