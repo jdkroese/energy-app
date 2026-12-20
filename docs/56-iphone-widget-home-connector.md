@@ -1,6 +1,6 @@
 # 56 — iPhone widget + Home connector
 
-Status: **P1 (connector) building** · owner decisions locked 2026-12-21
+Status: **P1 (connector) built, awaiting review/deploy** · owner decisions locked 2026-12-21
 
 ## What the owner asked
 
@@ -123,6 +123,33 @@ open lock. Links open `https://home.hirobo.nl/devices?type=lighting|cooling|heat
 - Rate limit writes per token (e.g. 10/min) and the token endpoint.
 - No other tools. No arm/disarm, no battery control, no settings writes via the connector.
 - Deploy only disarms if asked: this change does not touch control logic.
+
+### As built — where P1 differs from the plan above
+
+- **OAuth endpoints are hand-rolled** (`apps/api/src/oauth/`); `@modelcontextprotocol/sdk` is used
+  only for the MCP server + Streamable-HTTP transport (stateless, `enableJsonResponse`, so plain
+  JSON replies, no SSE). `GET`/`DELETE /api/mcp` with a valid token → 405. Reason: the SDK's
+  Express auth helpers target Express 4 and would hide the hashing/rotation rules we need to own.
+- **Issuer is configurable**: `OAUTH_ISSUER` (default `https://home.hirobo.nl`). The existing
+  `publicBaseUrl` defaults to `energy.hirobo.nl`, which is the wrong origin for the connector.
+- **Consent plumbing**: `/api/oauth/authorize` validates, then redirects to the SPA route
+  `/oauth/consent` (or `/login?next=…` when signed out). The SPA reads/decides through
+  `GET`/`POST /api/oauth/consent` (admin session) and navigates to the returned redirect.
+  `home:read` and `lights:write` are always granted; only `door:write` can be unticked.
+- **Settings card** sits in Settings → Connections (admin only); API is
+  `GET`/`PUT /api/settings/iphone-widget` + `DELETE …/apps/:id`.
+- **Front door** = the LOQED lock whose name matches /front/i. No such lock → the tool refuses
+  (it never falls back to "the first lock"). The lock guard was extracted from the HTTP route into
+  one shared `guardedLockCommand()` (routes/locks.ts); both callers use it. `CommandBy` gained an
+  optional `source` so Event Viewer rows say `claude-connector`.
+- **Tool results**: write tools return `{ ok, message, lights|door }` as text + structuredContent;
+  refusals set `isError: true`. Writes are rate-limited at 10/min per grant.
+- **`home_status`** calls `getLive()` (the Live screen's own aggregate) rather than duplicating it,
+  so each call also records one day-chart sample, same as a `/api/live` poll. Verdict: Importing
+  (grid > 0.15 kW) → Battery-powered (battery < −0.15 kW) → Exporting (grid < −0.15 kW) →
+  Self-powered. `car.state` is `charging | idle | off`; the car block only exists when a breaker is
+  opted into "Solar / P3 charging only". A battery pack that is offline is left out of `battery.pct`.
+- **Not verified**: the Caddy block (no `caddy` binary on this machine) and any real device write.
 
 ### Infra (manual, owner go-ahead needed)
 
