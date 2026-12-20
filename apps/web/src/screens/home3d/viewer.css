@@ -1,4 +1,6 @@
 /* Only inside the isolated viewer. Surrounding navigation belongs to AppShell. */
+/* The open hand moves through the house. It closes for every drag, including rotation. */
+#stage #view.held9 { cursor: grabbing; }
 #desk #quick .scene9:disabled {
   pointer-events: none;
   cursor: default;

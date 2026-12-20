@@ -2,6 +2,7 @@
 import bridge from './viewerBridge.js?raw';
 import equipment from './viewerEquipment.js?raw';
 import views from './viewerEquipmentViews.js?raw';
+import navigation from './viewerNavigation.js?raw';
 import styles from './viewer.css?raw';
 import suite from './mainSuite.js?raw';
 import { updateMainSuite } from './suiteLayout';
@@ -50,5 +51,5 @@ export async function prepareViewer(bytes: ArrayBuffer) {
     .replace(terracePots, () => tableTennis)
     .replace('<head>', '<head>' + header)
     .replace('</head>', () => '<style>' + styles + '</style></head>') +
-    '\n' + bridge + '\n' + views + source.slice(start);
+    '\n' + bridge + '\n' + views + '\n' + navigation + source.slice(start);
 }
