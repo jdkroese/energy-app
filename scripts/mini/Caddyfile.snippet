@@ -22,6 +22,11 @@
 	handle /api/* {
 		reverse_proxy 127.0.0.1:3002
 	}
+	# OAuth/MCP discovery for the Home connector (docs/56). Everything else under
+	# /.well-known/ (the Tesla key) is still served from the web bundle by the catch-all.
+	handle /.well-known/oauth-* {
+		reverse_proxy 127.0.0.1:3002
+	}
 	handle {
 		# Vite puts a content hash in every file name under /assets/, so those files
 		# never change and can be cached for a year. Everything else (index.html and
