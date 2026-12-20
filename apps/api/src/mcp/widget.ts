@@ -5,6 +5,7 @@ import * as store from '../store';
 import type { LightScene } from '../store';
 import * as loqed from '../connectors/loqed';
 import type { LoqedLockConfig } from '../store';
+import { soloStatus } from '../onecontrol';
 
 /** The widget's scene: the chosen one if it still exists, else first favourite, else first scene. */
 export function widgetScene(): LightScene | null {
@@ -25,4 +26,13 @@ export function doorEnabled(): boolean {
 /** The LOQED lock named like "Front door". Deliberately no fallback to "the first lock". */
 export function frontDoorConfig(): LoqedLockConfig | null {
   return loqed.lockConfigs().find((c) => /front/i.test(c.name)) ?? null;
+}
+
+/** The saved 1Control gates and garage, or none when the account file is missing or unreadable. */
+export function widgetGates(): { id: string; name: string }[] {
+  try {
+    return soloStatus().gates.map(({ id, name }) => ({ id, name }));
+  } catch {
+    return [];
+  }
 }

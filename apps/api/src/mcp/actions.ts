@@ -125,7 +125,7 @@ export async function runGate(info: TokenInfo, input: { gate: string }, deps: Ac
     logWrite(info, false, 'security', `${gate.name}: command failed (connector)`, (e as Error).message, { tool: 'gate', gate: gate.id });
     return refuse(`The gate did not respond: ${(e as Error).message}`);
   }
-  // soloRequest already logged its own entry, so a returned error is not logged again.
+  // soloRequest logs every impulse it sends; its other refusals (cooldown, busy) send nothing.
   if (res.error) return refuse(res.error);
   return { ok: true, message: `${gate.name}: command sent.`, data: { gate: { id: gate.id, name: gate.name } } };
 }

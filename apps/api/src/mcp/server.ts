@@ -17,7 +17,8 @@ import { rateLimited } from '../auth/ratelimit';
 import { verifyAccessToken, type TokenInfo } from '../oauth/service';
 import { guardedLockCommand } from '../routes/locks';
 import { applyScene } from '../routes/lights';
-import { soloRequest, soloStatus } from '../onecontrol';
+import { soloRequest } from '../onecontrol';
+import { widgetGates } from './widget';
 import { runFrontDoor, runGate, runLightsScene, type ActionDeps, type ToolResult } from './actions';
 import { doorFromLoqed, getHomeStatus, lightsFromScene } from './home-status';
 
@@ -33,7 +34,7 @@ export function defaultActionDeps(): ActionDeps {
     lightsBlock: lightsFromScene,
     doorBlock: doorFromLoqed as ActionDeps['doorBlock'],
     gateCommand: (id, actor) => soloRequest('activate', { id, confirm: true }, actor, 'claude-connector'),
-    gates: () => soloStatus().gates,
+    gates: widgetGates,
   };
 }
 
