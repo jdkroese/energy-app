@@ -1,3 +1,4 @@
+import { getSolo, postSolo, type SoloGate } from '../lib/onecontrol';
 import { lazy, Suspense, useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import { api, auth, ApiError } from '../lib/api';
 import { usePolling } from '../lib/usePolling';
@@ -1528,36 +1529,48 @@ function SoloConnection({ open, onToggle }: { open: boolean; onToggle: () => voi
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState('');
+  const [gates, setGates] = useState<SoloGate[]>([]);
+  useEffect(() => {
+    if (user?.role === 'admin') void getSolo().then(v => setGates(v.gates)).catch(() => setResult('Cannot load 1Control.'));
+  }, [user?.role]);
   if (user?.role !== 'admin') return null;
-  async function test() {
+  async function run(op: string, input: object) {
     if (busy) return;
-    if (!window.isSecureContext) { setResult('Open Home over HTTPS to sign in.'); return; }
+    if (!window.isSecureContext) { setResult('Open Home over HTTPS.'); return; }
+    if (op === 'disconnect' && !window.confirm('Remove all 1Control gates and the saved session from Home?')) return;
+    if (op === 'save' && gates.length && !window.confirm('Replace all saved gates and reset their names and timers?')) return;
     setBusy(true);
     setResult('');
-    setPassword('');
+    if (op === 'save') setPassword('');
     try {
-      const res = await fetch('/api/integrations/onecontrol/test', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }), redirect: 'error', signal: AbortSignal.timeout(24000)
-      });
-      if (!res.ok) throw new Error();
-      const data: { error?: string; devices?: { name: string; linked: boolean; channels: string[] }[] } = await res.json();
-      setResult(data.error || data.devices?.map(d => [
-        d.name + ' · ' + (d.linked ? 'LINK paired' : 'LINK pairing unverified'),
-        d.channels.length + ' configured channels',
-        ...d.channels.map((name, i) => (i + 1) + '. ' + name)
-      ].join('\n')).join('\n\n') || 'No devices returned.');
-    } catch { setResult('Test unavailable. Check your Home session and connection.'); }
+      const data = await postSolo(op, input);
+      if (data.error) { setResult(data.error); return; }
+      if (op !== 'test' && op !== 'edit') setGates((await getSolo()).gates);
+      setResult(op === 'test' ? (data.devices ?? []).map(d =>
+        d.name + (d.linked ? ' · LINK paired' : ' · LINK unverified') + '\n' + d.channels.join(' · ')
+      ).join('\n') : op === 'disconnect' ? 'Disconnected.' : 'Saved. Controls are in Devices → Doors.');
+    } catch { setResult('Refresh Settings to check the connection.'); }
     finally { setBusy(false); }
   }
-  return <ConnectionRow icon="lock" name="1Control" statusText="Discovery only" statusTone="text-2"
-    showDot={false} open={open} onToggle={() => { setPassword(''); onToggle(); }}>
+  return <ConnectionRow icon="lock" name="1Control" statusText={gates.length ? gates.length + ' saved' : 'Set up'}
+    statusTone={gates.length ? 'solar' : 'text-2'} showDot={!!gates.length}
+    open={open} onToggle={() => { setPassword(''); onToggle(); }}>
     <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 14 }}>
-      <div style={cfgDesc}>Use your 1Control app login to list SOLO channels through the unofficial cloud integration. Home does not save credentials or operate any doors during this test.</div>
-      <Input label="1Control email" type="email" autoComplete="off" value={email} onChange={e => { setEmail(e.target.value); setResult(''); }} />
+      {gates.map(g => <div key={g.id} style={{ display: 'grid', gap: 9, minWidth: 0 }}>
+        <Input label="Entrance name" value={g.name} onChange={e => setGates(gates.map(x => x === g ? { ...g, name: e.target.value } : x))} />
+        <Input label="Seconds from activation to closure (0 disables estimate)" type="number" min={0} max={3600}
+          value={g.seconds || ''} placeholder="0" onChange={e => setGates(gates.map(x => x === g ? { ...g, seconds: Number(e.target.value) } : x))} />
+        <Button size="sm" variant="secondary" disabled={busy || !g.name.trim()} onClick={() => void run('edit', { id: g.id, name: g.name, seconds: g.seconds })}>Save entrance</Button>
+      </div>)}
+      {!!gates.length && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run('disconnect', { confirm: true })}>Disconnect</Button>}
+      <div style={cfgDesc}>Test lists channels only. Save enables admin controls in Doors and stores a renewable session on your Mac mini. Your password is never saved by Home.</div>
+      <Input label="1Control email" type="email" autoComplete="off" value={email} onChange={e => setEmail(e.target.value)} />
       <Input label="Password" type="password" autoComplete="off" value={password} onChange={e => setPassword(e.target.value)} />
-      <Button size="sm" variant="secondary" loading={busy} disabled={busy || !email.trim() || !password} onClick={() => void test()}>Test connection</Button>
-      <div role="status" style={{ ...cfgDesc, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{busy ? 'Looking for SOLO channels…' : result}</div>
+      {['test', 'save'].map(op => <Button key={op} size="sm" variant={op === 'test' ? 'secondary' : 'primary'}
+        disabled={busy || !email.trim() || !password} onClick={() => void run(op, { email, password })}>
+        {op === 'test' ? 'Test connection' : gates.length ? 'Replace connection' : 'Save connection'}
+      </Button>)}
+      <div role="status" style={{ ...cfgDesc, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{busy ? 'Working…' : result}</div>
     </div>
   </ConnectionRow>;
 }

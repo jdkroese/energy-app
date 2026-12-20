@@ -271,7 +271,7 @@ import {
   nowPlaying as spotifyNowPlaying,
 } from "./routes/spotify";
 import { serveAlarmClip, startMediaLanListener } from "./routes/media";
-import { discoverSolo } from "./onecontrol";
+import { soloRequest, soloStatus } from "./onecontrol";
 import { locksRouter } from "./routes/locks";
 import { startLoqedCoordinator } from "./connectors/loqed";
 import { resumeAlarm } from "./control/alarm";
@@ -1618,7 +1618,12 @@ app.delete(
 
 // ---- LOQED smart locks (docs/55): own router; NOT in /api/devices, rooms, scenes or rules. ----
 app.use(locksRouter());
-app.post("/api/integrations/onecontrol/test", requireAdmin, wrap((req) => discoverSolo(req.body)));
+app.get("/api/integrations/onecontrol", requireAdmin, wrap(() => soloStatus()));
+app.post("/api/integrations/onecontrol/:op", requireAdmin, wrap((req) => {
+  if (!req.is("application/json") || req.get("X-Home-Action") !== "onecontrol" || !req.user)
+    return { error: "Invalid request" };
+  return soloRequest(String(req.params.op), req.body ?? {}, req.user.name || req.user.email);
+}));
 
 // ---- Schedules CRUD (admin for writes) ----
 app.get(

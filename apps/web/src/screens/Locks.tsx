@@ -1,3 +1,4 @@
+import { getSolo, postSolo } from '../lib/onecontrol';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../lib/api';
@@ -22,6 +23,7 @@ const STATE_LABEL: Record<LockCommandAction, string> = { lock: 'locked', unlock:
 
 export function LocksPanel({ ctx }: { ctx: ShellContext }) {
   const wide = ctx.desktop;
+  const { user } = useAuth();
   const { data, loading, stale, updatedAt, refetch } = usePolling<LocksResponse>(api.locks.list, 10_000);
   const locks = [...(data?.locks ?? [])].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
 
@@ -50,8 +52,54 @@ export function LocksPanel({ ctx }: { ctx: ShellContext }) {
           ))}
         </div>
       )}
+      {user?.role === 'admin' && <SoloDoors wide={wide} />}
     </div>
   );
+}
+
+function SoloDoors({ wide }: { wide: boolean }) {
+  const { data, stale, refetch } = usePolling(getSolo, 10000);
+  const [now, setNow] = useState(Date.now);
+  const [pending, setPending] = useState('');
+  const [message, setMessage] = useState('');
+  const sending = useRef(false);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  async function activate(id: string, name: string) {
+    if (sending.current || stale) return;
+    sending.current = true;
+    setPending(id);
+    setMessage('');
+    try {
+      const result = await postSolo('activate', { id, confirm: true });
+      setMessage(name + ' · ' + (result.error || (result.ok ? 'Command accepted' : 'Unconfirmed')));
+      await refetch();
+    } finally { sending.current = false; setPending(''); }
+  }
+  if (!data?.gates.length) return null;
+  return <>
+    <div style={{ color: 'var(--text-2)', fontSize: 13 }}>1Control · Check the entrance is clear. Position is unknown. A second command may stop or reverse movement.</div>
+    <div style={{ display: 'grid', gridTemplateColumns: wide ? 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))' : '1fr', gap: 12 }}>
+      {data.gates.map(g => {
+        const elapsed = Math.floor((now - g.last) / 1000);
+        const left = g.seconds - elapsed;
+        return <Card key={g.id} padded style={{ display: 'grid', gap: 12, minWidth: 0 }}>
+          <strong style={{ overflowWrap: 'anywhere' }}><Icon name="door-open" size={18} /> {g.name}</strong>
+          <div style={{ color: 'var(--text-2)', fontSize: 13 }}>
+            {g.last ? g.outcome + ' · ' + new Date(g.last).toLocaleString() : 'No commands from Home yet'}
+            {g.seconds > 0 && left > 0 && g.outcome === 'Command accepted' && <div>Estimated closure in {left}s</div>}
+          </div>
+          <HoldButton icon="door-open" aria-label={'Hold to activate ' + g.name} minHeight={52} tone="danger"
+            disabled={!!pending || stale || data.busy || elapsed < 15} onConfirm={() => void activate(g.id, g.name)}>
+            {pending === g.id ? 'Sending…' : elapsed < 15 ? 'Wait ' + (15 - elapsed) + 's' : 'Hold to activate'}
+          </HoldButton>
+        </Card>;
+      })}
+    </div>
+    <div role="status">{stale ? 'Connection stale. Controls disabled.' : message}</div>
+  </>;
 }
 
 function SignalBars({ value, label }: { value: number | null; label: string }) {
