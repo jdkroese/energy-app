@@ -4,6 +4,8 @@ import { AppShell, type ShellContext } from './components/shell/AppShell';
 import { Login } from './screens/auth/Login';
 import { Setup } from './screens/auth/Setup';
 import { Reset } from './screens/auth/Reset';
+import { OAuthConsent } from './screens/auth/OAuthConsent';
+import { safeNext } from './lib/nextPath';
 import { PowerMark } from './screens/auth/AuthShell';
 import { AuthProvider, useAuth } from './auth/AuthProvider';
 import { ThemeProvider } from './lib/ThemeProvider';
@@ -125,7 +127,7 @@ function Gate() {
   if (onPublic) {
     return (
       <Routes>
-        <Route path="/login" element={status === 'authed' ? <Navigate to="/" replace /> : <Login />} />
+        <Route path="/login" element={status === 'authed' ? <Navigate to={safeNext(location.search) ?? '/'} replace /> : <Login />} />
         <Route path="/setup" element={<Setup />} />
         <Route path="/reset" element={<Reset />} />
       </Routes>
@@ -133,7 +135,13 @@ function Gate() {
   }
 
   if (status === 'loading') return <Splash />;
+  // OAuth consent (docs/56): signed-out visitors sign in first and are sent straight back.
+  if (status === 'anon' && location.pathname === '/oauth/consent') {
+    return <Navigate to={`/login?next=${encodeURIComponent(location.pathname + location.search)}`} replace />;
+  }
   if (status === 'anon') return <Login />;
+  // Standalone card (no app shell): a Claude app asking to connect to the house.
+  if (location.pathname === '/oauth/consent') return <OAuthConsent />;
   return <AppRoutes />;
 }
 

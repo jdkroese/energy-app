@@ -107,6 +107,8 @@ import type {
   IrrigationLever,
   RainbirdIntegrationStatus,
   LocksResponse,
+  WidgetSettings,
+  OAuthConsentInfo,
   LockView,
   LockCommandAction,
   LockPending,
@@ -666,6 +668,20 @@ export const api = {
         `/api/locks/${enc(id)}/command`,
         confirm ? { action, confirm: true } : { action },
       ),
+  },
+
+  /* ---- iPhone widget / Home connector (docs/56) — admin only ---- */
+  widget: {
+    get: () => getJSON<WidgetSettings>("/api/settings/iphone-widget"),
+    save: (patch: { sceneId?: string | null; doorEnabled?: boolean }) =>
+      putJSON<WidgetSettings>("/api/settings/iphone-widget", patch),
+    revoke: (id: string) =>
+      delJSON<WidgetSettings>(`/api/settings/iphone-widget/apps/${enc(id)}`),
+    // OAuth consent screen: `query` is the authorize query string the server put in the URL.
+    consentInfo: (query: string) =>
+      getJSON<OAuthConsentInfo>(`/api/oauth/consent?${query}`),
+    consent: (params: Record<string, string>, approve: boolean, scopes: string[]) =>
+      postJSON<{ redirect: string }>("/api/oauth/consent", { ...params, approve, scopes }),
   },
 
   /* ---- Sonos speakers + house alarm (Phase 1); writes are admin ---- */

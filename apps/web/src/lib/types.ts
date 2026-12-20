@@ -3131,3 +3131,25 @@ export interface WaterIntegrationTestResponse {
   detail: string;
   meter?: { serial: string; indexL: number } | null;
 }
+
+/* ---- iPhone widget / Home connector (docs/56) ---- */
+export interface WidgetConnectedApp {
+  id: string;
+  clientName: string;
+  connectedAt: number;
+  lastUsedAt: number | null;
+  scopes: string[];
+}
+export interface WidgetSettings {
+  sceneId: string | null;
+  scenes: { id: string; name: string; favorite: boolean }[];
+  doorEnabled: boolean;
+  doorLock: { name: string } | null;
+  endpoint: string;
+  apps: WidgetConnectedApp[];
+}
+export interface OAuthConsentInfo {
+  client: { name: string; redirectHost: string };
+  scopes: { id: string; label: string; description: string; optional: boolean }[];
+  user: { name: string; email: string };
+}
