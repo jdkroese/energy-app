@@ -12,8 +12,8 @@ import * as store from '../store';
 import { generateToken } from '../auth/tokens';
 import { REDIRECT_ALLOWLIST, exchangeCode, issueCode, registerClient, validateAuthorize, type Scope, type TokenInfo } from '../oauth/service';
 import { oauthRouter } from '../oauth/routes';
-import { runFrontDoor, runLightsScene, type ActionDeps } from './actions';
-import { buildHomeStatus, type StatusSources } from './home-status';
+import { runFrontDoor, runGate, runLightsScene, type ActionDeps } from './actions';
+import { buildHomeStatus, mapEntrances, type StatusSources } from './home-status';
 import { mcpRouter } from './server';
 import { guardedLockCommand } from '../routes/locks';
 
@@ -30,13 +30,22 @@ function info(scopes: Scope[] = ALL, userId = 'admin1'): TokenInfo {
 
 function fakeDeps() {
   const calls: string[] = [];
+  const gateResult: { ok?: boolean; error?: string } = { ok: true };
   const deps: ActionDeps = {
     applyScene: async (id, on) => void calls.push(`scene:${id}:${on}`),
     lockCommand: async (id, action, user, by) => void calls.push(`lock:${id}:${action}:${user.role}:${by.source}`),
     lightsBlock: async () => ({ scene: 'Garden', on: true }),
     doorBlock: async () => ({ name: 'Front Door', state: 'locked' }),
+    gateCommand: async (id, actor) => {
+      calls.push(`gate:${id}:${actor}`);
+      return gateResult;
+    },
+    gates: () => [
+      { id: 'g-bottom', name: 'Bottom gate' },
+      { id: 'g-garage', name: 'Garage' },
+    ],
   };
-  return { deps, calls };
+  return { deps, calls, gateResult };
 }
 
 beforeEach(() => {
@@ -127,11 +136,78 @@ test('front_door: a failing lock surfaces as a refusal', async () => {
   assert.match(r.message, /bridge key rejected/);
 });
 
+// ---- gate --------------------------------------------------------------------------------------
+
+test('gate: scope missing → refused, nothing sent', async () => {
+  const { deps, calls } = fakeDeps();
+  const r = await runGate(info(['home:read', 'lights:write']), { gate: 'Garage' }, deps);
+  assert.equal(r.ok, false);
+  assert.match(r.message, /door:write/);
+  assert.deepEqual(calls, []);
+});
+
+test('gate: Settings switch off → refused', async () => {
+  store.update((s) => void (s.auth.oauth.widget.doorEnabled = false));
+  const { deps, calls } = fakeDeps();
+  const r = await runGate(info(), { gate: 'Garage' }, deps);
+  assert.equal(r.ok, false);
+  assert.match(r.message, /switched off/);
+  assert.deepEqual(calls, []);
+});
+
+test('gate: non-admin token → refused', async () => {
+  const { deps, calls } = fakeDeps();
+  const r = await runGate(info(ALL, 'user1'), { gate: 'Garage' }, deps);
+  assert.equal(r.ok, false);
+  assert.match(r.message, /admin/);
+  assert.deepEqual(calls, []);
+});
+
+test('gate: unknown gate → refused, nothing sent', async () => {
+  const { deps, calls } = fakeDeps();
+  const r = await runGate(info(), { gate: 'Moat' }, deps);
+  assert.equal(r.ok, false);
+  assert.match(r.message, /Moat/);
+  assert.deepEqual(calls, []);
+});
+
+test('gate: matches by id or by trimmed case-insensitive name; actor carries the client', async () => {
+  const { deps, calls } = fakeDeps();
+  const r = await runGate(info(), { gate: '  bottom GATE ' }, deps);
+  assert.equal(r.ok, true);
+  assert.equal(r.message, 'Bottom gate: command sent.');
+  assert.deepEqual(r.data?.gate, { id: 'g-bottom', name: 'Bottom gate' });
+  assert.equal((await runGate(info(), { gate: 'g-garage' }, deps)).ok, true);
+  assert.equal(calls.length, 2);
+  assert.match(calls[0], /^gate:g-bottom:Admin via Claude connector \(Claude\)$/);
+  assert.match(calls[1], /^gate:g-garage:/);
+});
+
+test('gate: an error from the 1Control request comes back as a refusal', async () => {
+  const { deps, gateResult } = fakeDeps();
+  gateResult.ok = undefined;
+  gateResult.error = 'Wait 15 seconds between commands.';
+  const r = await runGate(info(), { gate: 'Garage' }, deps);
+  assert.equal(r.ok, false);
+  assert.match(r.message, /Wait 15 seconds/);
+});
+
+test('home_status: entrances map last 0 → null and empty outcome → null', () => {
+  const out = mapEntrances([
+    { id: 'a', name: 'Top gate', last: 0, outcome: '' },
+    { id: 'b', name: 'Garage', last: Date.UTC(2026, 11, 21, 8, 0, 0), outcome: 'Command accepted' },
+  ]);
+  assert.deepEqual(out, [
+    { id: 'a', name: 'Top gate', last: null, outcome: null },
+    { id: 'b', name: 'Garage', last: '2026-12-21T08:00:00.000Z', outcome: 'Command accepted' },
+  ]);
+});
+
 // ---- home_status ------------------------------------------------------------------------------
 
 test('home_status: every source offline → nulls, never a throw', async () => {
   const boom = () => Promise.reject(new Error('offline'));
-  const s = await buildHomeStatus({ live: boom, car: boom, door: boom, lights: boom, todayActual: boom, solarForecast: boom } as StatusSources);
+  const s = await buildHomeStatus({ live: boom, car: boom, door: boom, lights: boom, entrances: boom, todayActual: boom, solarForecast: boom } as StatusSources);
   assert.equal(s.verdict, null);
   assert.equal(s.solarKw, null);
   assert.equal(s.homeKw, null);
@@ -140,6 +216,7 @@ test('home_status: every source offline → nulls, never a throw', async () => {
   assert.equal(s.car, null);
   assert.equal(s.door, null);
   assert.deepEqual(s.lights, { scene: null, on: null });
+  assert.deepEqual(s.entrances, []);
   assert.deepEqual(s.today, { solar: null, home: null, solarForecast: null });
   assert.ok(!Number.isNaN(Date.parse(s.at)));
 });
@@ -154,6 +231,7 @@ test('home_status: shape, sign conventions, capacity-weighted battery', async ()
     car: ok({ kw: 3.7, state: 'charging', solarOnly: true }),
     door: ok({ name: 'Front Door', state: 'locked' }),
     lights: ok({ scene: 'Garden', on: false }),
+    entrances: ok([{ id: 'g-bottom', name: 'Bottom gate', last: null, outcome: null }]),
     todayActual: ok({ solar: new Array(24).fill(1), home: new Array(24).fill(0.5) }),
     solarForecast: ok(new Array(24).fill(2)),
   } as StatusSources;
@@ -171,7 +249,7 @@ test('home_status: one battery offline → the other alone; discharging = Batter
   const ok = (v: unknown) => () => Promise.resolve(v);
   const s = await buildHomeStatus({
     live: ok({ solar: { kw: 0 }, home: { kw: 2 }, grid: { kw: 0, dir: 'idle' }, sonnen: { soc: 0, kw: 0, dir: 'idle', offline: true }, tesla: { soc: 40, kw: 2, dir: 'discharging' } }),
-    car: ok(null), door: ok(null), lights: ok({ scene: null, on: null }), todayActual: ok(null), solarForecast: ok(null),
+    car: ok(null), door: ok(null), lights: ok({ scene: null, on: null }), entrances: ok([]), todayActual: ok(null), solarForecast: ok(null),
   } as StatusSources);
   assert.deepEqual(s.battery, { pct: 40, kw: -2 });
   assert.equal(s.verdict, 'Battery-powered');
@@ -242,11 +320,13 @@ test('MCP endpoint: initialize, tools/list (annotations), tools/call, GET → 40
       result: { tools: { name: string; annotations: Record<string, boolean> }[] };
     };
     const by = Object.fromEntries(list.result.tools.map((x) => [x.name, x.annotations]));
-    assert.deepEqual(Object.keys(by).sort(), ['front_door', 'home_status', 'lights_scene']);
+    assert.deepEqual(Object.keys(by).sort(), ['front_door', 'gate', 'home_status', 'lights_scene']);
     assert.equal(by.home_status.readOnlyHint, true);
     assert.equal(by.lights_scene.destructiveHint, true);
     assert.equal(by.lights_scene.idempotentHint, true);
     assert.equal(by.front_door.destructiveHint, true);
+    assert.equal(by.gate.destructiveHint, true);
+    assert.equal(by.gate.readOnlyHint, undefined);
 
     const call = (await (
       await fetch(`${s.base}/api/mcp`, { method: 'POST', headers: hdr(t), body: rpc(3, 'tools/call', { name: 'home_status', arguments: {} }) })

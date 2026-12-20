@@ -98,7 +98,7 @@ async function discoverSolo(save: boolean, input: { email?: string; password?: s
 let busy = false;
 type Input = { email?: string; password?: string; confirm?: boolean; id?: string; name?: string; seconds?: number };
 
-export async function soloRequest(op: string, input: Input, actor: string) {
+export async function soloRequest(op: string, input: Input, actor: string, source: 'user' | 'claude-connector' = 'user') {
   if (busy) return { error: 'A 1Control request is in progress.' };
   busy = true;
   try {
@@ -141,7 +141,7 @@ export async function soloRequest(op: string, input: Input, actor: string) {
     } catch { /* An interrupted request may have operated the gate. Never retry. */ }
     write(account);
     logEvent({ class: 'action', category: 'security', summary: gate.name + ' · ' + gate.outcome,
-      trigger: { source: 'user', detail: actor }, device: gate.id, ok, detail: '1Control · ' + actor });
+      trigger: { source, detail: actor }, device: gate.id, ok, detail: '1Control · ' + actor });
     return ok ? { ok } : { error: gate.outcome + '. Check the entrance before trying again.' };
   } catch {
     return { error: 'Request failed. Verify the entrance before trying again.' };

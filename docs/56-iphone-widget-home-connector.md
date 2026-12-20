@@ -74,7 +74,7 @@ open lock. Links open `https://home.hirobo.nl/devices?type=lighting|cooling|heat
   `/login?next=<consent url>` (add `next` support to the login flow if missing, same-origin
   paths only). With a session: only **admin** may grant. Show a consent screen (SPA route,
   web + mobile, Power design): client name, the scopes in plain words, Allow / Deny.
-- Scopes: `home:read` (status), `lights:write` (the widget scene), `door:write` (front door).
+- Scopes: `home:read` (status), `lights:write` (the widget scene), `door:write` (front door, gates and garage).
   Consent lists all three; the door one can be unticked.
 
 ### Tools (keep the surface minimal — this is the house)
@@ -84,6 +84,7 @@ open lock. Links open `https://home.hirobo.nl/devices?type=lighting|cooling|heat
 | `home_status` | `readOnlyHint: true` | One call, everything the widget draws (below). Scope `home:read`. |
 | `lights_scene` | `destructiveHint: true`, `idempotentHint: true` | Input `{ on: boolean }`. `true` → apply the widget scene; `false` → turn its lights off (`applyScene(id, false)`). Returns the new `lights` block. Scope `lights:write`. |
 | `front_door` | `destructiveHint: true` | Input `{ action: "open" \| "lock" }` → the LOQED front door (`open` = pull the latch, `lock` = night lock). Scope `door:write` **and** the Settings switch below **and** an admin token. Passes `confirm: true` to the existing guard (the host's second tap is the confirmation). Returns the new `door` block. |
+| `gate` | `destructiveHint: true`, `idempotentHint: false` | Input `{ gate: string }` (id or case-insensitive name from `home_status.entrances`) → one 1Control impulse via `soloRequest('activate', { id, confirm: true }, actor, 'claude-connector')`. Same gating as `front_door` (scope `door:write` → Settings switch → admin → gate found). The impulse opens, or closes if open; these entrances report no state. soloRequest keeps its own 15 s per-gate cooldown and logs its Event Viewer entry (trigger `claude-connector`). Not read-only, so the host asks for the second tap. |
 
 `home_status` result (small, flat; null when a source is offline — never invent):
 
@@ -96,6 +97,7 @@ open lock. Links open `https://home.hirobo.nl/devices?type=lighting|cooling|heat
   "car": { "kw": 3.7, "state": "charging", "solarOnly": true },
   "door": { "name": "Front Door", "state": "locked" },
   "lights": { "scene": "Garden", "on": false },
+  "entrances": [{ "id": "…", "name": "Bottom gate", "last": "2026-12-21T08:00:00Z", "outcome": "Command accepted" }],
   "today": { "solar": [0, 0, ...24 hourly kW], "home": [...24], "solarForecast": [...24] }
 }
 ```
@@ -106,14 +108,18 @@ open lock. Links open `https://home.hirobo.nl/devices?type=lighting|cooling|heat
   else a small server-side equivalent (Self-powered / Exporting / Importing / Battery-powered).
 - `door.state`: `locked | unlocked | open | unknown`. `lights.on`: true if any light of the
   scene is on, null if no scene is set.
+- `entrances`: the 1Control gates and garage in their saved order; `last` = last impulse (null if
+  never), `outcome` = its result (null if none). No open/closed state exists. `[]` when 1Control
+  is not connected.
 - `today` arrays: hourly averages from the existing 5-min history; forecast from the smart
   forecast. Keep the whole result well under 16 KB.
 
 ### Settings → "iPhone widget" card (web + mobile)
 
 - **Widget lights scene** — picker of saved scenes (default first favourite).
-- **Allow the front door from Claude** — switch, default **on** after the owner grants
-  `door:write`; off = `front_door` refuses with a clear message.
+- **Allow doors and gates from Claude** — switch, default **on** after the owner grants
+  `door:write`; off = `front_door` and `gate` refuse with a clear message. The hint lists the
+  front door and each gate it covers.
 - **Connected apps** — each OAuth client: name, connected, last used, scopes; **Revoke**.
 
 ### Safety
@@ -174,7 +180,7 @@ Claude → Settings → Connectors → Add custom connector → `https://home.hi
 
 Built with the Claude iPhone widget builder against the real `home_status` shape (read once with
 the owner's yes), published as a private widget artifact: `refreshMinutes` 15, a refresh button
-from medium up, the switches calling `lights_scene` / `front_door` with the host's "Tap again".
+from medium up, the switches calling `lights_scene` / `front_door` / `gate` with the host's "Tap again".
 
 ## Test plan (P1)
 
@@ -184,3 +190,8 @@ from medium up, the switches calling `lights_scene` / `front_door` with the host
 - Local end-to-end: boot the API, log in with the setup link, run the full OAuth flow with curl
   (register → authorize → consent → token → `tools/list` → `home_status`).
 - UI: consent screen + Settings card at desktop and mobile widths.
+
+## Note 2026-12-21 — gates and garage
+
+The owner asked for the bottom gate, top gate and garage (1Control) in the connector too: tool
+`gate`, `entrances` in `home_status`, and the door switch/scope now cover doors and gates.

@@ -3145,6 +3145,7 @@ export interface WidgetSettings {
   scenes: { id: string; name: string; favorite: boolean }[];
   doorEnabled: boolean;
   doorLock: { name: string } | null;
+  gates: { name: string }[];
   endpoint: string;
   apps: WidgetConnectedApp[];
 }

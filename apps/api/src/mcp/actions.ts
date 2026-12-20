@@ -1,11 +1,14 @@
-// The two WRITE tools of the Home connector (docs/56), gated and logged here so the gating is
+// The three WRITE tools of the Home connector (docs/56), gated and logged here so the gating is
 // unit-testable without the MCP transport or real devices.
 //
 //   lights_scene : scope lights:write  → the ONE saved widget scene on/off
 //   front_door   : scope door:write AND Settings switch AND an admin user → LOQED open | lock
 //
+//   gate         : scope door:write AND Settings switch AND an admin user → one 1Control impulse
+//                  (bottom gate, top gate, garage; they report no open/closed state)
+//
 // Every attempt (allowed, denied or failed) lands in the Event Viewer: trigger
-// `claude-connector`, detail = the Claude client name; the door under category `security`.
+// `claude-connector`, detail = the Claude client name; the door and gates under category `security`.
 
 import { logEvent } from '../events';
 import * as store from '../store';
@@ -24,6 +27,9 @@ export interface ActionDeps {
   /** Fresh state blocks to return after the write. */
   lightsBlock(): Promise<{ scene: string | null; on: boolean | null }>;
   doorBlock(): Promise<{ name: string; state: string } | null>;
+  /** One 1Control impulse. soloRequest logs its own Event Viewer entry. */
+  gateCommand(id: string, actor: string): Promise<{ ok?: boolean; error?: string }>;
+  gates(): { id: string; name: string }[];
 }
 
 export interface ToolResult {
@@ -97,4 +103,29 @@ export async function runFrontDoor(info: TokenInfo, input: { action: 'open' | 'l
   }
   const door = await deps.doorBlock().catch(() => null);
   return { ok: true, message: `${label}: ${action === 'open' ? 'opening' : 'locking'}.`, data: { door } };
+}
+
+export async function runGate(info: TokenInfo, input: { gate: string }, deps: ActionDeps): Promise<ToolResult> {
+  const asked = String(input.gate ?? '').trim();
+  const deny = (why: string, detail: string): ToolResult => {
+    logWrite(info, false, 'security', `Gate "${asked.slice(0, 60)}": command denied (connector)`, detail, { tool: 'gate', gate: asked.slice(0, 60) });
+    return refuse(why);
+  };
+  if (!info.scopes.includes('door:write')) return deny('This connection was not allowed to use the gates (missing door:write scope).', 'Token lacks the door:write scope');
+  if (!doorEnabled()) return deny('Doors and gates are switched off for Claude. Turn them on in Home → Settings → iPhone widget.', 'Settings switch "Allow doors and gates from Claude" is off');
+  const u = user(info);
+  if (!u || u.role !== 'admin') return deny('Only an admin may use the gates.', 'Connected user is not an admin');
+  const gates = deps.gates();
+  const gate = gates.find((g) => g.id === asked) ?? gates.find((g) => g.name.trim().toLowerCase() === asked.toLowerCase());
+  if (!gate) return deny(`No gate or garage called "${asked}". Use an id or name from home_status.entrances.`, 'Unknown gate');
+  let res: { ok?: boolean; error?: string };
+  try {
+    res = await deps.gateCommand(gate.id, `${u.name || u.email} via Claude connector (${info.clientName})`);
+  } catch (e) {
+    logWrite(info, false, 'security', `${gate.name}: command failed (connector)`, (e as Error).message, { tool: 'gate', gate: gate.id });
+    return refuse(`The gate did not respond: ${(e as Error).message}`);
+  }
+  // soloRequest already logged its own entry, so a returned error is not logged again.
+  if (res.error) return refuse(res.error);
+  return { ok: true, message: `${gate.name}: command sent.`, data: { gate: { id: gate.id, name: gate.name } } };
 }

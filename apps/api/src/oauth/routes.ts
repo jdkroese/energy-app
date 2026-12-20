@@ -16,6 +16,7 @@ import { readCookie, SID } from '../auth/cookies';
 import { validateSession } from '../auth/sessions';
 import { widgetScene } from '../mcp/widget';
 import * as loqed from '../connectors/loqed';
+import { soloStatus } from '../onecontrol';
 import {
   OAuthError,
   SCOPES,
@@ -235,6 +236,7 @@ export function oauthRouter(): Router {
       scenes: store.get().lightScenes.map((s) => ({ id: s.id, name: s.name, favorite: s.favorite === true })),
       doorEnabled: w.doorEnabled,
       doorLock: door ? { name: door.name } : null,
+      gates: soloStatus().gates.map((g) => ({ name: g.name })),
       endpoint: resourceUri(),
       apps: listConnectedApps(),
     };
@@ -259,7 +261,7 @@ export function oauthRouter(): Router {
       logEvent({
         class: 'action',
         category: 'security',
-        summary: `Front door from Claude switched ${b.doorEnabled ? 'on' : 'off'}`,
+        summary: `Doors and gates from Claude switched ${b.doorEnabled ? 'on' : 'off'}`,
         trigger: { source: 'user', detail: req.user?.name || req.user?.email },
         ok: true,
       });

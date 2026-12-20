@@ -1,8 +1,9 @@
 // The Home connector: a stateless remote MCP server at /api/mcp (Streamable HTTP) guarded by
-// the OAuth tokens of ../oauth. Three tools only — this is the house (docs/56):
+// the OAuth tokens of ../oauth. Four tools only — this is the house (docs/56):
 //   home_status  (read-only)           scope home:read
 //   lights_scene (destructiveHint)     scope lights:write
 //   front_door   (destructiveHint)     scope door:write + Settings switch + admin
+//   gate         (destructiveHint)     same gating → one 1Control gate/garage impulse
 // The write tools are deliberately NOT marked read-only / plain-write: the Claude host then
 // holds the first call for a "tap again" confirmation, which is the widget's safety.
 
@@ -16,7 +17,8 @@ import { rateLimited } from '../auth/ratelimit';
 import { verifyAccessToken, type TokenInfo } from '../oauth/service';
 import { guardedLockCommand } from '../routes/locks';
 import { applyScene } from '../routes/lights';
-import { runFrontDoor, runLightsScene, type ActionDeps, type ToolResult } from './actions';
+import { soloRequest, soloStatus } from '../onecontrol';
+import { runFrontDoor, runGate, runLightsScene, type ActionDeps, type ToolResult } from './actions';
 import { doorFromLoqed, getHomeStatus, lightsFromScene } from './home-status';
 
 export const WRITE_LIMIT_PER_MIN = 10;
@@ -30,6 +32,8 @@ export function defaultActionDeps(): ActionDeps {
     lockCommand: (lockId, action, user, by) => guardedLockCommand(lockId, action, true, user, by),
     lightsBlock: lightsFromScene,
     doorBlock: doorFromLoqed as ActionDeps['doorBlock'],
+    gateCommand: (id, actor) => soloRequest('activate', { id, confirm: true }, actor, 'claude-connector'),
+    gates: () => soloStatus().gates,
   };
 }
 
@@ -51,7 +55,7 @@ export function buildMcpServer(info: TokenInfo, deps: ActionDeps = defaultAction
     {
       title: 'Home status',
       description:
-        'Current solar, home use, grid, battery, car charging, front-door state, widget lights scene, and today\'s hourly solar/home curves with the solar forecast. Values are null when a source is offline.',
+        'Current solar, home use, grid, battery, car charging, front-door state, 1Control gates and garage (entrances: last impulse only, no open/closed state), widget lights scene, and today\'s hourly solar/home curves with the solar forecast. Values are null when a source is offline.',
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async () => {
@@ -81,6 +85,18 @@ export function buildMcpServer(info: TokenInfo, deps: ActionDeps = defaultAction
       annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: false },
     },
     async ({ action }) => asContent(limited() ?? (await runFrontDoor(info, { action }, deps))),
+  );
+
+  server.registerTool(
+    'gate',
+    {
+      title: 'Gate or garage',
+      description:
+        'Send one open/close impulse to a 1Control gate or garage door, like pressing its remote. Pass an id or exact name from home_status.entrances. These entrances report no open/closed state. Needs the door permission and an admin account; can be switched off in Home settings.',
+      inputSchema: { gate: z.string().min(1).max(100) },
+      annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ gate }) => asContent(limited() ?? (await runGate(info, { gate }, deps))),
   );
 
   return server;

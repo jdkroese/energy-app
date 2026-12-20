@@ -12,6 +12,7 @@ import * as history5m from '../history5m';
 import { forecastSolarKw } from '../solar-model';
 import { getLive } from '../routes/live';
 import { getLightFleet } from '../routes/lights';
+import { soloStatus } from '../onecontrol';
 import { frontDoorConfig, widgetScene } from './widget';
 
 /** The slice of /api/live this module reads. */
@@ -35,6 +36,8 @@ export interface HomeStatus {
   car: { kw: number; state: 'charging' | 'idle' | 'off'; solarOnly: boolean } | null;
   door: { name: string; state: DoorState } | null;
   lights: { scene: string | null; on: boolean | null };
+  /** 1Control gates and garage: no open/closed state, only the last impulse. */
+  entrances: { id: string; name: string; last: string | null; outcome: string | null }[];
   today: { solar: number[] | null; home: number[] | null; solarForecast: number[] | null };
 }
 
@@ -44,6 +47,7 @@ export interface StatusSources {
   car(): Promise<HomeStatus['car']>;
   door(): Promise<HomeStatus['door']>;
   lights(): Promise<HomeStatus['lights']>;
+  entrances(): Promise<HomeStatus['entrances']>;
   todayActual(): Promise<{ solar: number[]; home: number[] } | null>;
   solarForecast(): Promise<number[] | null>;
 }
@@ -82,11 +86,12 @@ export function batteryBlock(live: LiveSlice): HomeStatus['battery'] {
 }
 
 export async function buildHomeStatus(src: StatusSources, now = new Date()): Promise<HomeStatus> {
-  const [live, car, door, lights, actual, forecast] = await Promise.all([
+  const [live, car, door, lights, entrances, actual, forecast] = await Promise.all([
     soft<LiveSlice | null>(() => src.live(), null),
     soft(() => src.car(), null),
     soft(() => src.door(), null),
     soft(() => src.lights(), { scene: null, on: null } as HomeStatus['lights']),
+    soft(() => src.entrances(), [] as HomeStatus['entrances']),
     soft(() => src.todayActual(), null),
     soft(() => src.solarForecast(), null),
   ]);
@@ -106,6 +111,7 @@ export async function buildHomeStatus(src: StatusSources, now = new Date()): Pro
     car,
     door,
     lights,
+    entrances,
     today: { solar: actual?.solar ?? null, home: actual?.home ?? null, solarForecast: forecast },
   };
 }
@@ -169,6 +175,19 @@ export async function lightsFromScene(): Promise<HomeStatus['lights']> {
   return { scene: scene.name, on: members.length ? members.some((u) => u.power) : null };
 }
 
+export function mapEntrances(gates: { id: string; name: string; last: number; outcome: string }[]): HomeStatus['entrances'] {
+  return gates.map((g) => ({
+    id: g.id,
+    name: g.name,
+    last: g.last ? new Date(g.last).toISOString() : null,
+    outcome: g.outcome ? g.outcome : null,
+  }));
+}
+
+export async function entrancesFromOneControl(): Promise<HomeStatus['entrances']> {
+  return mapEntrances(soloStatus().gates);
+}
+
 async function todayFromHistory(): Promise<{ solar: number[]; home: number[] } | null> {
   const day = history5m.getDay(history5m.madridDateKey(new Date()));
   if (!day) return null;
@@ -183,6 +202,7 @@ export function defaultSources(): StatusSources {
     car: carFromTuya,
     door: doorFromLoqed,
     lights: lightsFromScene,
+    entrances: entrancesFromOneControl,
     todayActual: todayFromHistory,
     solarForecast: async () => {
       const wf = await weather.getForecast();

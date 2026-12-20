@@ -42,6 +42,8 @@ export function IphoneWidgetCard() {
   const rowStyle = { display: 'flex', alignItems: 'center', gap: 12, padding: '12px 16px', borderTop: '1px solid var(--border-1)', flexWrap: 'wrap' as const };
   const hint = { fontSize: 11.5, color: 'var(--text-3)', marginTop: 2, lineHeight: 1.4 };
 
+  const covered = [...(w.doorLock ? [`“${w.doorLock.name}”`] : []), ...w.gates.map((g) => g.name)];
+
   return (
     <Card title="iPhone widget" subtitle="Claude's iPhone widget reaches your home through this connector" style={{ padding: 0 }}>
       <div style={rowStyle}>
@@ -66,13 +68,15 @@ export function IphoneWidgetCard() {
 
       <div style={rowStyle}>
         <div style={{ flex: '1 1 200px', minWidth: 0 }}>
-          <div style={{ fontSize: 14 }}>Allow the front door from Claude</div>
+          <div style={{ fontSize: 14 }}>Allow doors and gates from Claude</div>
           <div style={hint}>
-            {w.doorLock ? `Lets the widget open or lock “${w.doorLock.name}”. Admin accounts only.` : 'No front-door lock is set up yet (Connections → LOQED).'}
+            {covered.length
+              ? `Lets the widget open ${covered.length > 1 ? `${covered.slice(0, -1).join(', ')} and ${covered[covered.length - 1]}` : covered[0]}. Admin accounts only.`
+              : 'No front door or gates are set up yet (Connections → LOQED, 1Control).'}
           </div>
         </div>
         <Switch
-          aria-label="Allow the front door from Claude"
+          aria-label="Allow doors and gates from Claude"
           checked={w.doorEnabled}
           disabled={busy}
           onChange={(e) => void run(() => api.widget.save({ doorEnabled: e.target.checked }))}

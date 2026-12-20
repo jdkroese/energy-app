@@ -15,9 +15,9 @@ export type Scope = (typeof SCOPES)[number];
 
 /** Plain-words scope descriptions for the consent screen. */
 export const SCOPE_INFO: Record<Scope, { label: string; description: string }> = {
-  'home:read': { label: 'See your home', description: 'Solar, home use, battery, car charging, door state and lights scene.' },
+  'home:read': { label: 'See your home', description: 'Solar, home use, battery, car charging, door and gate activity, and lights scene.' },
   'lights:write': { label: 'Switch the widget lights', description: 'Turn the one saved lights scene on or off.' },
-  'door:write': { label: 'Open and lock the front door', description: 'Lock the front door or pull the latch open. You can untick this.' },
+  'door:write': { label: 'Open the front door, gates and garage', description: 'Lock or open the front door, and open or close the gates and garage. You can untick this.' },
 };
 
 /** Redirect URIs a client may register. Exact match only. */
