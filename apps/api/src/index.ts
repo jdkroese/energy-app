@@ -273,6 +273,8 @@ import {
 import { serveAlarmClip, startMediaLanListener } from "./routes/media";
 import { soloRequest, soloStatus } from "./onecontrol";
 import { locksRouter } from "./routes/locks";
+import { oauthRouter } from "./oauth/routes";
+import { mcpRouter } from "./mcp/server";
 import { startLoqedCoordinator } from "./connectors/loqed";
 import { resumeAlarm } from "./control/alarm";
 import * as notify from "./notify";
@@ -361,6 +363,12 @@ app.get("/api/health", (_req: Request, res: Response) => {
   });
 });
 app.use("/api/auth", authRouter);
+
+// Home connector (docs/56): OAuth 2.1 server + discovery + the MCP endpoint. Public by protocol;
+// the consent + Settings endpoints inside oauthRouter() apply admin-session auth themselves, and
+// /api/mcp requires its own bearer token. Must stay ABOVE app.use(requireAuth).
+app.use(oauthRouter());
+app.use(mcpRouter());
 
 // Alarm siren clip — served UN-AUTHED so the Sonos speakers (which fetch it over the LAN
 // by URL during PlayNotification) can reach it. It's just a static, royalty-free siren

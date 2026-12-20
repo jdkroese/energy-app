@@ -11,7 +11,7 @@
 
 import * as store from '../../store';
 import type { LoqedLockConfig } from '../../store';
-import { logEvent } from '../../events';
+import { logEvent, type TriggerSource } from '../../events';
 import { lanBaseUrl, lanIpv4, setLoqedLanHandler } from '../../routes/media';
 import {
   buildCommand,
@@ -39,6 +39,8 @@ export interface CommandBy {
   userId: string;
   name: string;
   role: string;
+  /** Event Viewer trigger source for this command (default 'user'; the Claude connector sets its own). */
+  source?: TriggerSource;
 }
 
 export interface LockPending {
@@ -411,7 +413,7 @@ export async function command(id: string, cmd: LockCommand, by: CommandBy): Prom
       class: 'action',
       category: 'security',
       summary,
-      trigger: { source: 'user', detail: by.name },
+      trigger: { source: by.source ?? 'user', detail: by.name },
       device: c.id,
       ok: false,
       detail,
@@ -434,7 +436,7 @@ export async function command(id: string, cmd: LockCommand, by: CommandBy): Prom
     class: 'action',
     category: 'security',
     summary: `${v.name}: ${cmd} requested by ${by.name}`,
-    trigger: { source: 'user', detail: by.name },
+    trigger: { source: by.source ?? 'user', detail: by.name },
     device: c.id,
     ok: true,
     data: { command: cmd, role: by.role },

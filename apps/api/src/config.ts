@@ -16,6 +16,10 @@ export const config = {
   // OAuth redirect URI (${publicBaseUrl}/api/spotify/callback). Owner-configurable; defaults
   // to the production host. (Mirrors the LAN_BASE_URL knob the Sonos media path uses.)
   publicBaseUrl: (process.env.PUBLIC_BASE_URL ?? 'https://energy.hirobo.nl').trim().replace(/\/+$/, ''),
+  oauth: {
+    // Issuer / public origin of the Home connector's OAuth server + MCP endpoint (docs/56).
+    issuer: (process.env.OAUTH_ISSUER ?? 'https://home.hirobo.nl').trim().replace(/\/+$/, ''),
+  },
   auth: {
     // Break-glass only. When AUTH_DEBUG_SECRETS=1 the server logs raw login OTP
     // codes + password-reset links to the journal. OFF by default so secrets
