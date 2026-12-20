@@ -18,6 +18,7 @@ import { SegmentedControl } from '../components/ui';
 import type { ShellContext } from '../components/shell/AppShell';
 import { settingsTabsFor, type SettingsTabLabel } from '../components/shell/nav';
 import { Autopilot } from './Autopilot';
+import { IphoneWidgetCard } from '../components/IphoneWidgetCard';
 // Leaflet (map + CSS, ~150KB) is heavy and only used by this one card — load it
 // on demand so it never enters the main bundle.
 const SiteLocationCard = lazy(() =>
@@ -3138,6 +3139,8 @@ export function Settings({ ctx }: { ctx: ShellContext }) {
           <ConnectionsCard connections={s.connections} />
           {/* Kitchen Hub Intelligence (Claude API) — docs/38 D2. */}
           <IntelligenceCard />
+          {/* Home connector for Claude's iPhone widget (docs/56) — admin only. */}
+          {isAdmin && <IphoneWidgetCard />}
         </div>
       )}
 

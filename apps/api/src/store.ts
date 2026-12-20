@@ -400,6 +400,63 @@ export interface AuthState {
    *  user's current state, so a later manual reversal through the Users screen
    *  sticks and isn't undone by a subsequent restart. */
   oneTimeSeedsApplied: string[];
+  /** OAuth 2.1 authorization server for the Claude "Home connector" (docs/56). */
+  oauth: OAuthState;
+}
+
+/** A dynamically-registered OAuth client (a Claude app instance). Public client: no secret. */
+export interface OAuthClient {
+  id: string;
+  name: string;
+  redirectUris: string[];
+  createdAt: number;
+}
+
+/** A pending authorization code. Only the sha256 of the code is stored; single use, 60 s. */
+export interface OAuthCode {
+  hash: string;
+  clientId: string;
+  userId: string;
+  redirectUri: string;
+  codeChallenge: string;
+  scopes: string[];
+  expiresAt: number;
+}
+
+/**
+ * One consent = one grant = one token family. Holds the CURRENT access + refresh token
+ * hashes (never the raw values) plus recently-rotated refresh hashes: presenting one of
+ * those again is reuse, which revokes the whole grant.
+ */
+export interface OAuthGrant {
+  id: string;
+  clientId: string;
+  userId: string;
+  scopes: string[];
+  createdAt: number;
+  lastUsedAt: number | null;
+  accessHash: string;
+  accessExpiresAt: number;
+  refreshHash: string;
+  refreshExpiresAt: number;
+  usedRefreshHashes: string[];
+}
+
+export interface OAuthState {
+  clients: OAuthClient[];
+  codes: OAuthCode[];
+  grants: OAuthGrant[];
+  /** Settings -> "iPhone widget" card. */
+  widget: {
+    /** Light scene the widget switches; null = first favourite, else first scene. */
+    sceneId: string | null;
+    /** Master switch for the front_door tool. */
+    doorEnabled: boolean;
+  };
+}
+
+export function defaultOAuth(): OAuthState {
+  return { clients: [], codes: [], grants: [], widget: { sceneId: null, doorEnabled: true } };
 }
 
 // ---- Battery control --------------------------------------------------------
@@ -2507,6 +2564,7 @@ export function defaultAuth(): AuthState {
     setupTokens: [],
     loginAttempts: {},
     oneTimeSeedsApplied: [],
+    oauth: defaultOAuth(),
   };
 }
 
@@ -3970,6 +4028,21 @@ function hydrateBatteryPriority(
   };
 }
 
+function hydrateOAuth(p: Partial<OAuthState> | undefined): OAuthState {
+  const base = defaultOAuth();
+  if (!p || typeof p !== "object") return base;
+  const w = p.widget && typeof p.widget === "object" ? p.widget : base.widget;
+  return {
+    clients: Array.isArray(p.clients) ? p.clients : base.clients,
+    codes: Array.isArray(p.codes) ? p.codes : base.codes,
+    grants: Array.isArray(p.grants) ? p.grants : base.grants,
+    widget: {
+      sceneId: typeof w.sceneId === "string" ? w.sceneId : null,
+      doorEnabled: w.doorEnabled !== false,
+    },
+  };
+}
+
 function hydrateAuth(
   p: Partial<AuthState> | undefined,
   base: AuthState,
@@ -3995,6 +4068,7 @@ function hydrateAuth(
     oneTimeSeedsApplied: Array.isArray(p.oneTimeSeedsApplied)
       ? p.oneTimeSeedsApplied
       : base.oneTimeSeedsApplied,
+    oauth: hydrateOAuth(p.oauth),
   };
 }
 

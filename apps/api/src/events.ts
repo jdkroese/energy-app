@@ -51,7 +51,8 @@ export type TriggerSource =
   | 'coordinator'
   | 'engine-shadow'
   | 'boot'
-  | 'deploy';
+  | 'deploy'
+  | 'claude-connector';
 
 export type EventState = 'active' | 'cleared';
 export type EventAckStatus = 'new' | 'ack' | 'resolved';

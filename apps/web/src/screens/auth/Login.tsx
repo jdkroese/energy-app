@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { safeNext } from '../../lib/nextPath';
 import { auth, ApiError } from '../../lib/api';
 import type { OtpChannel } from '../../lib/types';
 import { Button, Input, Switch } from '../../components/ui';
@@ -13,6 +14,7 @@ const channelLabel: Record<OtpChannel, string> = { whatsapp: 'WhatsApp', email: 
 export function Login() {
   const navigate = useNavigate();
   const { refresh } = useAuth();
+  const { search } = useLocation();
 
   const [view, setView] = useState<View>('login');
   const [email, setEmail] = useState('');
@@ -30,7 +32,8 @@ export function Login() {
 
   const finish = async () => {
     await refresh();
-    navigate('/', { replace: true });
+    // `?next=` (same-origin path only) lets the OAuth consent flow resume after sign-in.
+    navigate(safeNext(search) ?? '/', { replace: true });
   };
 
   const onLogin = async (e: FormEvent) => {

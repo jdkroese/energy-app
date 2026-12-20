@@ -12,14 +12,14 @@ import type { NextFunction, Request, Response } from 'express';
 import { Router } from 'express';
 import * as store from '../store';
 import type { LoqedLockConfig } from '../store';
-import { logEvent } from '../events';
+import { logEvent, type TriggerSource } from '../events';
 import { requireAdmin, requireAuth } from '../auth/middleware';
 import * as loqed from '../connectors/loqed';
 import { decodeSecret, normaliseBridgeKey } from '../connectors/loqed/protocol';
 
 type Handler = (req: Request) => Promise<unknown> | unknown;
 
-class HttpError extends Error {
+export class HttpError extends Error {
   status: number;
   constructor(status: number, message: string) {
     super(message);
@@ -37,6 +37,40 @@ const h =
       res.status(status).json({ error: (e as Error).message });
     }
   };
+
+/**
+ * The ONE guard in front of a LOQED command, shared by the HTTP route and the Claude
+ * connector (docs/56): lock is open to any signed-in user; unlock/open need an ADMIN and
+ * confirm:true. Denials are logged. `by` overrides the Event Viewer attribution.
+ */
+export async function guardedLockCommand(
+  id: string,
+  action: loqed.LockCommand,
+  confirm: boolean,
+  user: { id: string; name?: string; email: string; role: string },
+  by?: { name: string; source: TriggerSource },
+) {
+  const cfg = loqed.lockConfig(id);
+  if (!cfg) throw new HttpError(404, 'Unknown lock');
+  const who = { userId: user.id, name: by?.name ?? (user.name || user.email), role: user.role, source: by?.source };
+  if (action !== 'lock') {
+    if (user.role !== 'admin') {
+      logEvent({
+        class: 'action',
+        category: 'security',
+        summary: `${cfg.name}: ${action} denied for ${who.name}`,
+        trigger: { source: who.source ?? 'user', detail: who.name },
+        device: cfg.id,
+        ok: false,
+        detail: `Role ${user.role} may not ${action}`,
+        data: { command: action, role: user.role },
+      });
+      throw new HttpError(403, 'Unlocking is admin-only');
+    }
+    if (confirm !== true) throw new HttpError(400, 'confirm: true is required to unlock or open');
+  }
+  return loqed.command(id, action, who);
+}
 
 const HOST_RE = /^(?:\d{1,3}\.){3}\d{1,3}$|^[A-Za-z0-9]([A-Za-z0-9.-]{0,61}[A-Za-z0-9])?$/;
 
@@ -111,28 +145,9 @@ export function locksRouter(): Router {
       if (action !== 'lock' && action !== 'unlock' && action !== 'open') {
         throw new HttpError(400, "action must be 'lock', 'unlock' or 'open'");
       }
-      const cfg = loqed.lockConfig(id);
-      if (!cfg) throw new HttpError(404, 'Unknown lock');
       const user = req.user;
       if (!user) throw new HttpError(401, 'unauthorized');
-      const by = { userId: user.id, name: user.name || user.email, role: user.role };
-      if (action !== 'lock') {
-        if (user.role !== 'admin') {
-          logEvent({
-            class: 'action',
-            category: 'security',
-            summary: `${cfg.name}: ${action} denied for ${by.name}`,
-            trigger: { source: 'user', detail: by.name },
-            device: cfg.id,
-            ok: false,
-            detail: `Role ${user.role} may not ${action}`,
-            data: { command: action, role: user.role },
-          });
-          throw new HttpError(403, 'Unlocking is admin-only');
-        }
-        if (b.confirm !== true) throw new HttpError(400, 'confirm: true is required to unlock or open');
-      }
-      return loqed.command(id, action, by);
+      return guardedLockCommand(id, action, b.confirm === true, user);
     }),
   );
 
