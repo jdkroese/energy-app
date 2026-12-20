@@ -28,9 +28,20 @@ after(() => rmSync(dir, { recursive: true, force: true }));
 const RESOURCE = 'https://home.test/api/mcp';
 const REDIRECT = REDIRECT_ALLOWLIST[0];
 
+const user = (id: string, role: 'admin' | 'user') => ({
+  id,
+  email: `${id}@x.test`,
+  name: id,
+  role,
+  passwordHash: null,
+  twoFactor: { enabled: false, channel: 'email' as const },
+  createdAt: 1,
+});
+
 beforeEach(() => {
   store.update((s) => {
     s.auth.oauth = store.defaultOAuth();
+    s.auth.users = [user('u1', 'admin')];
   });
 });
 
@@ -197,4 +208,17 @@ test('verifyAccessToken carries scopes + client name', () => {
   assert.equal(info?.clientName, 'Claude');
   assert.equal(verifyAccessToken(undefined), null);
   assert.equal(verifyAccessToken('nope'), null);
+});
+
+test('tokens stop working once the granting user is demoted or removed', () => {
+  const { tokens } = fullFlow();
+  assert.ok(verifyAccessToken(tokens.access_token));
+  store.update((s) => {
+    s.auth.users = [user('u1', 'user')];
+  });
+  assert.equal(verifyAccessToken(tokens.access_token), null);
+  store.update((s) => {
+    s.auth.users = [];
+  });
+  assert.equal(verifyAccessToken(tokens.access_token), null);
 });

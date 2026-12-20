@@ -82,6 +82,10 @@ export function OAuthConsent() {
                 </div>
               ))}
             </div>
+            <p style={{ fontSize: 13, color: 'var(--warning)', margin: 0, lineHeight: 1.5 }}>
+              Only allow this if you just added Home yourself in Claude → Settings → Connectors. If someone sent you this
+              link, choose Deny.
+            </p>
             <div style={{ display: 'flex', gap: 10, marginTop: 4 }}>
               <Button block variant="ghost" loading={busy === 'deny'} disabled={busy !== null} onClick={() => void decide(false)}>
                 Deny

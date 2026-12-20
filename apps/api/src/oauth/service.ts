@@ -250,6 +250,10 @@ export function verifyAccessToken(raw: string | undefined): TokenInfo | null {
   const o = oauth();
   const g = o.grants.find((x) => x.accessExpiresAt > now && safeEqualHex(x.accessHash, hash));
   if (!g) return null;
+  // A grant is only as good as the admin who gave it: once that user is removed or no longer an
+  // admin, every token they granted stops working (only an admin can consent, docs/56).
+  const owner = store.get().auth.users.find((u) => u.id === g.userId);
+  if (!owner || owner.role !== 'admin') return null;
   if (!g.lastUsedAt || now - g.lastUsedAt > 60_000) {
     store.update((s) => {
       const live = s.auth.oauth.grants.find((x) => x.id === g.id);
