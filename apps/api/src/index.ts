@@ -271,6 +271,7 @@ import {
   nowPlaying as spotifyNowPlaying,
 } from "./routes/spotify";
 import { serveAlarmClip, startMediaLanListener } from "./routes/media";
+import { discoverSolo } from "./onecontrol";
 import { locksRouter } from "./routes/locks";
 import { startLoqedCoordinator } from "./connectors/loqed";
 import { resumeAlarm } from "./control/alarm";
@@ -1617,6 +1618,7 @@ app.delete(
 
 // ---- LOQED smart locks (docs/55): own router; NOT in /api/devices, rooms, scenes or rules. ----
 app.use(locksRouter());
+app.post("/api/integrations/onecontrol/test", requireAdmin, wrap((req) => discoverSolo(req.body)));
 
 // ---- Schedules CRUD (admin for writes) ----
 app.get(

@@ -1522,6 +1522,46 @@ function RainbirdConnection({ first, open, onToggle }: { first?: boolean; open: 
  * Non-admins see status only.
  * ==========================================================================*/
 
+function SoloConnection({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+  const { user } = useAuth();
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState('');
+  if (user?.role !== 'admin') return null;
+  async function test() {
+    if (busy) return;
+    if (!window.isSecureContext) { setResult('Open Home over HTTPS to sign in.'); return; }
+    setBusy(true);
+    setResult('');
+    setPassword('');
+    try {
+      const res = await fetch('/api/integrations/onecontrol/test', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password }), redirect: 'error', signal: AbortSignal.timeout(24000)
+      });
+      if (!res.ok) throw new Error();
+      const data: { error?: string; devices?: { name: string; linked: boolean; channels: string[] }[] } = await res.json();
+      setResult(data.error || data.devices?.map(d => [
+        d.name + ' · ' + (d.linked ? 'LINK paired' : 'LINK pairing unverified'),
+        d.channels.length + ' configured channels',
+        ...d.channels.map((name, i) => (i + 1) + '. ' + name)
+      ].join('\n')).join('\n\n') || 'No devices returned.');
+    } catch { setResult('Test unavailable. Check your Home session and connection.'); }
+    finally { setBusy(false); }
+  }
+  return <ConnectionRow icon="lock" name="1Control" statusText="Discovery only" statusTone="text-2"
+    showDot={false} open={open} onToggle={() => { setPassword(''); onToggle(); }}>
+    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 14 }}>
+      <div style={cfgDesc}>Use your 1Control app login to list SOLO channels through the unofficial cloud integration. Home does not save credentials or operate any doors during this test.</div>
+      <Input label="1Control email" type="email" autoComplete="off" value={email} onChange={e => { setEmail(e.target.value); setResult(''); }} />
+      <Input label="Password" type="password" autoComplete="off" value={password} onChange={e => setPassword(e.target.value)} />
+      <Button size="sm" variant="secondary" loading={busy} disabled={busy || !email.trim() || !password} onClick={() => void test()}>Test connection</Button>
+      <div role="status" style={{ ...cfgDesc, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{busy ? 'Looking for SOLO channels…' : result}</div>
+    </div>
+  </ConnectionRow>;
+}
+
 type LoqedDraft = { id: string; host: string };
 
 function LoqedConnection({ first, open, onToggle }: { first?: boolean; open: boolean; onToggle: () => void }) {
@@ -3018,6 +3058,7 @@ function ConnectionsCard({ connections }: { connections: SettingsResponse['conne
       <SungrowConnection first={false} open={openId === 'sungrow'} onToggle={() => toggle('sungrow')} cfg={cfg} reload={loadCfg} />
       <IsolarcloudConnection first={false} open={openId === 'isolarcloud'} onToggle={() => toggle('isolarcloud')} cfg={cfg} reload={loadCfg} />
       <RainbirdConnection first={false} open={openId === 'rainbird'} onToggle={() => toggle('rainbird')} />
+      <SoloConnection open={openId === 'onecontrol'} onToggle={() => toggle('onecontrol')} />
       <LoqedConnection first={false} open={openId === 'loqed'} onToggle={() => toggle('loqed')} />
       <TuyaConnection first={false} open={openId === 'tuya'} onToggle={() => toggle('tuya')} />
       <SonosConnection first={false} open={openId === 'sonos'} onToggle={() => toggle('sonos')} />
