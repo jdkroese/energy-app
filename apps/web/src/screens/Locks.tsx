@@ -91,9 +91,9 @@ function SoloDoors({ wide }: { wide: boolean }) {
             {g.last ? g.outcome + ' · ' + new Date(g.last).toLocaleString() : 'No commands from Home yet'}
             {g.seconds > 0 && left > 0 && g.outcome === 'Command accepted' && <div>Estimated closure in {left}s</div>}
           </div>
-          <HoldButton icon="door-open" aria-label={'Hold to activate ' + g.name} minHeight={52} tone="danger"
+          <HoldButton icon="door-open" aria-label={'Hold to open ' + g.name} minHeight={52} tone="danger"
             disabled={!!pending || stale || data.busy || elapsed < 15} onConfirm={() => void activate(g.id, g.name)}>
-            {pending === g.id ? 'Sending…' : elapsed < 15 ? 'Wait ' + (15 - elapsed) + 's' : 'Hold to activate'}
+            {pending === g.id ? 'Sending…' : elapsed < 15 ? 'Wait ' + (15 - elapsed) + 's' : 'Hold to open'}
           </HoldButton>
         </Card>;
       })}
