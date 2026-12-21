@@ -940,8 +940,8 @@ app.post(
   "/api/lights/scenes/:id/apply",
   requireKioskOrAdmin,
   wrap((req) => {
-    const body = (req.body ?? {}) as { on?: boolean };
-    return applyScene(String(req.params.id), body.on !== false);
+    const body = (req.body ?? {}) as { on?: boolean; groupOn?: boolean };
+    return applyScene(String(req.params.id), body.on !== false, body.groupOn === true);
   }),
 );
 // Star/un-star — kiosk-or-admin (same gate as apply), a lightweight favorite toggle.

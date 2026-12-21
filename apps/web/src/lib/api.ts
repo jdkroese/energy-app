@@ -632,10 +632,10 @@ export const api = {
       putJSON<{ scene: LightScene }>(`/api/lights/scenes/${enc(id)}`, s),
     deleteScene: (id: string) =>
       delJSON<{ ok: boolean }>(`/api/lights/scenes/${enc(id)}`),
-    applyScene: (id: string, on = true) =>
+    applyScene: (id: string, on = true, groupOn = false) =>
       postJSON<{ ts: string; applied: number; failed: number }>(
         `/api/lights/scenes/${enc(id)}/apply`,
-        { on },
+        { on, groupOn },
       ),
     favoriteScene: (id: string, favorite: boolean) =>
       postJSON<{ scene: LightScene }>(

@@ -1128,14 +1128,14 @@ export function Devices({ ctx }: { ctx: ShellContext }) {
     if (t === 'lighting') return <LightsPanel ctx={ctx} />;
     if (t === 'blinds') return (
       <>
-        <BlindsPanel ctx={ctx} />
-        {bespokeExtras(t)}
         <DeviceSchedulesSection
           type="blinds"
           units={(blindsData?.devices ?? []).map((b) => ({ id: b.id, name: b.room || b.name }))}
           canConfig={isAdmin}
           wide={wide}
         />
+        <BlindsPanel ctx={ctx} />
+        {bespokeExtras(t)}
       </>
     );
     // Speakers: the Sonos fleet + the house-alarm control (local UPnP, not Tuya).
@@ -1159,6 +1159,14 @@ export function Devices({ ctx }: { ctx: ShellContext }) {
     const meta = resolveTypeMeta(t, customTypes);
     return (
       <>
+        <DeviceSchedulesSection
+          type="circuit"
+          units={configuredByType(t)
+            .filter((dev) => hasPowerSwitch(dev.capabilities))
+            .map((dev) => ({ id: dev.id, name: dev.name, capabilities: dev.capabilities }))}
+          canConfig={isAdmin}
+          wide={wide}
+        />
         <GenericGroup
           devices={configuredByType(t)}
           wide={wide}
@@ -1169,14 +1177,6 @@ export function Devices({ ctx }: { ctx: ShellContext }) {
           breaker={t === 'switching'}
           onSchedule={(id) => nav(`/automations?tab=schedules&new=${id}`)}
           onRenamed={refetchConfigured}
-        />
-        <DeviceSchedulesSection
-          type="circuit"
-          units={configuredByType(t)
-            .filter((dev) => hasPowerSwitch(dev.capabilities))
-            .map((dev) => ({ id: dev.id, name: dev.name, capabilities: dev.capabilities }))}
-          canConfig={isAdmin}
-          wide={wide}
         />
       </>
     );
