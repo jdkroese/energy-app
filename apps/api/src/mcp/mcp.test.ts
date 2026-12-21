@@ -322,7 +322,8 @@ test('MCP endpoint: initialize, tools/list (annotations), tools/call, GET → 40
     const by = Object.fromEntries(list.result.tools.map((x) => [x.name, x.annotations]));
     assert.deepEqual(Object.keys(by).sort(), ['front_door', 'gate', 'home_status', 'lights_scene']);
     assert.equal(by.home_status.readOnlyHint, true);
-    assert.equal(by.lights_scene.destructiveHint, true);
+    assert.equal(by.lights_scene.readOnlyHint, false);
+    assert.equal(by.lights_scene.destructiveHint, false); // plain write → one tap
     assert.equal(by.lights_scene.idempotentHint, true);
     assert.equal(by.front_door.destructiveHint, true);
     assert.equal(by.gate.destructiveHint, true);
