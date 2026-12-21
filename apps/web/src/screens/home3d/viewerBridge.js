@@ -372,7 +372,9 @@
   prefs9 = () => ['Model settings', '3D Home',
     block(line('Room labels', toggle('pins', pinsOn, 'Room labels')) +
       line('Reduce motion', toggle('reduce9', reduced, 'Reduce motion'), 'separate')) +
-    head('Explore') + note('Drag to rotate, pinch or scroll to zoom, and select a room to look inside. Press Esc to step back.') +
+    head('Explore') + note('Drag to move through the house. Inside a room, drag up or down to walk and sideways to turn. ' +
+      'Shift and drag or right-drag to rotate and look around. On a phone, twist or slide two fingers. ' +
+      'Pinch or scroll to zoom, and select a room to look inside. Press Esc to step back.') +
     head(interactive ? 'Room controls' : 'Read only') + note('Amber markers count lights reporting on. Offline lights are excluded. Fixture locations and illumination are approximate. Temperatures average online sensors in each room. Scenes are previews.')];
   panel = () => page === 'room' ? roomDetail(room) : page === 'prefs' ? prefs9() : roomIndex9();
 
