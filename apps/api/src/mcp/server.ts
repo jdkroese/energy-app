@@ -1,11 +1,13 @@
 // The Home connector: a stateless remote MCP server at /api/mcp (Streamable HTTP) guarded by
 // the OAuth tokens of ../oauth. Four tools only — this is the house (docs/56):
 //   home_status  (read-only)           scope home:read
-//   lights_scene (destructiveHint)     scope lights:write
+//   lights_scene (plain write)         scope lights:write → acts on the FIRST tap
 //   front_door   (destructiveHint)     scope door:write + Settings switch + admin
 //   gate         (destructiveHint)     same gating → one 1Control gate/garage impulse
-// The write tools are deliberately NOT marked read-only / plain-write: the Claude host then
-// holds the first call for a "tap again" confirmation, which is the widget's safety.
+// front_door and gate are deliberately NOT marked read-only / plain-write: the Claude host then
+// holds the first call for a "tap again" confirmation, which is the widget's safety for the
+// entrances. lights_scene is an explicit plain write (destructiveHint: false, owner decision
+// 2026-12-21): lights are low-risk, so they switch on one tap.
 
 import type { Request, Response } from 'express';
 import { Router } from 'express';
@@ -72,7 +74,7 @@ export function buildMcpServer(info: TokenInfo, deps: ActionDeps = defaultAction
       title: 'Widget lights scene',
       description: 'Switch the saved widget lights scene on (apply it) or off (turn its lights off). Returns the new lights state.',
       inputSchema: { on: z.boolean().describe('true = apply the scene, false = turn its lights off') },
-      annotations: { destructiveHint: true, idempotentHint: true, openWorldHint: false },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     async ({ on }) => asContent(limited() ?? (await runLightsScene(info, { on }, deps))),
   );

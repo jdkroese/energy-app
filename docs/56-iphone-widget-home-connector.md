@@ -24,8 +24,11 @@ A Home Screen widget on the iPhone with the key functions:
    system's Edit Widget menu, in *any* widget (native too). Every switch therefore arms on the
    first tap (a bar drains over ~4 s, "Tap again to …") and acts on the second; no second tap →
    it disarms. The Claude host gives us exactly this for any tool that is **not** marked
-   read-only or plain-write: the first call is held and the widget shows "Tap again". So both
-   write tools below are marked `destructiveHint: true` on purpose.
+   read-only or plain-write: the first call is held and the widget shows "Tap again". So
+   `front_door` and `gate` are marked `destructiveHint: true` on purpose.
+   **Lights = one tap** (owner decision 2026-12-21): `lights_scene` is marked an explicit plain
+   write (`readOnlyHint: false, destructiveHint: false`), so the host runs it on the first tap.
+   The entrances keep the second tap so a stray tap can't open the house.
 3. **Lights = a saved scene**, chosen server-side in Settings (default: the first favourite
    scene, else the first scene). The widget never needs changing to switch to another scene.
 
@@ -82,7 +85,7 @@ open lock. Links open `https://home.hirobo.nl/devices?type=lighting|cooling|heat
 | Tool | Annotations | Does |
 | --- | --- | --- |
 | `home_status` | `readOnlyHint: true` | One call, everything the widget draws (below). Scope `home:read`. |
-| `lights_scene` | `destructiveHint: true`, `idempotentHint: true` | Input `{ on: boolean }`. `true` → apply the widget scene; `false` → turn its lights off (`applyScene(id, false)`). Returns the new `lights` block. Scope `lights:write`. |
+| `lights_scene` | `destructiveHint: false` (plain write → one tap), `idempotentHint: true` | Input `{ on: boolean }`. `true` → apply the widget scene; `false` → turn its lights off (`applyScene(id, false)`). Returns the new `lights` block. Scope `lights:write`. |
 | `front_door` | `destructiveHint: true` | Input `{ action: "open" \| "lock" }` → the LOQED front door (`open` = pull the latch, `lock` = night lock). Scope `door:write` **and** the Settings switch below **and** an admin token. Passes `confirm: true` to the existing guard (the host's second tap is the confirmation). Returns the new `door` block. |
 | `gate` | `destructiveHint: true`, `idempotentHint: false` | Input `{ gate: string }` (id or case-insensitive name from `home_status.entrances`) → one 1Control impulse via `soloRequest('activate', { id, confirm: true }, actor, 'claude-connector')`. Same gating as `front_door` (scope `door:write` → Settings switch → admin → gate found). The impulse opens, or closes if open; these entrances report no state. soloRequest keeps its own 15 s per-gate cooldown and logs its Event Viewer entry (trigger `claude-connector`). Not read-only, so the host asks for the second tap. |
 
@@ -180,7 +183,8 @@ Claude → Settings → Connectors → Add custom connector → `https://home.hi
 
 Built with the Claude iPhone widget builder against the real `home_status` shape (read once with
 the owner's yes), published as a private widget artifact: `refreshMinutes` 15, a refresh button
-from medium up, the switches calling `lights_scene` / `front_door` / `gate` with the host's "Tap again".
+from medium up, the switches calling `lights_scene` (one tap) / `front_door` / `gate` (the host's
+"Tap again"). The widget handles both: it shows "Tap again" only after the host holds a call.
 
 ## Test plan (P1)
 
