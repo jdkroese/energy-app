@@ -439,12 +439,14 @@ export async function applyMembers(members: store.LightSceneMember[]): Promise<{
   return { applied, failed };
 }
 
-export async function applyScene(id: string, on = true): Promise<unknown> {
+export async function applyScene(id: string, on = true, groupOn = false): Promise<unknown> {
   const scene = store.get().lightScenes.find((x) => x.id === id);
   if (!scene) throw badInput(`scene ${id} not found`);
   if (!tuya.isConfigured()) throw badInput('Tuya not connected');
-  // on=true → apply the scene's saved states; on=false → switch its lights off.
-  const members = on ? scene.members : scene.members.map((m) => ({ ...m, on: false }));
+  // Only an explicit manual On may reverse a legacy all-off preset.
+  // Scheduled runs, controllers and existing API callers retain saved states.
+  const reverseOff = groupOn && scene.members.every((m) => !m.on);
+  const members = on && !reverseOff ? scene.members : scene.members.map((m) => ({ ...m, on, brightnessPct: null }));
   const res = await applyMembers(members);
   return { ts: new Date().toISOString(), id, on, ...res };
 }

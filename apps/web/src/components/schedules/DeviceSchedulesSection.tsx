@@ -8,7 +8,7 @@ import { EditRuleOverlay } from './EditRuleOverlay';
 import { newRuleDraft } from '../../lib/scheduleRules';
 
 /* ============================================================================
- * DeviceSchedulesSection — the consolidated "Schedules" card that sits UNDER the
+ * DeviceSchedulesSection — the consolidated "Schedules" card that sits above the
  * device list on the generic (Switching / Fan / custom) and Blinds device tabs.
  * Visually + behaviourally mirrors the Lighting tab's LightSchedulesSection: a
  * Card titled "Schedules" with a calendar-clock icon + a "New" button, then a

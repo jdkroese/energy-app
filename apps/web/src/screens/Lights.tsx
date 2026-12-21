@@ -348,6 +348,9 @@ export function LightsPanel({ ctx }: { ctx: ShellContext }) {
       )}
       {d && d.connected && (
         <>
+          <ScenesSection lights={merged} scenes={scenesData?.scenes ?? []} canControl={canControl}
+            onScenesChanged={refetchScenes} refreshLights={refetch} />
+          <LightSchedulesSection lights={sortedLights} scenes={scenesData?.scenes ?? []} canControl={canControl} />
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8, maxWidth: wide ? 480 : '100%' }} role="group" aria-label="Filter lights">
             <FilterChip label="All" value={counts.all} selected={filter === 'all'} onClick={() => setFilter('all')} />
             <FilterChip label="On" value={counts.on} selected={filter === 'on'} onClick={() => setFilter('on')} accent />
@@ -378,10 +381,6 @@ export function LightsPanel({ ctx }: { ctx: ShellContext }) {
               ))}
             </div>
           )}
-
-          {/* Scenes + schedules — manage on/off+dim presets and time-based rules */}
-          <ScenesSection lights={sortedLights} canControl={canControl} onScenesChanged={refetchScenes} />
-          <LightSchedulesSection lights={sortedLights} scenes={scenesData?.scenes ?? []} canControl={canControl} />
         </>
       )}
     </div>

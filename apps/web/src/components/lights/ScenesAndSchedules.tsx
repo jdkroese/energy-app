@@ -3,7 +3,7 @@ import { api } from '../../lib/api';
 import { usePolling } from '../../lib/usePolling';
 import type {
   LightUnit, LightScene, LightSceneMember, LightSchedule, LightScheduleTarget, TimeAnchor,
-  ScenesResponse, LightSchedulesResponse,
+  LightSchedulesResponse,
 } from '../../lib/types';
 import { Card, Icon, Button, Switch, Slider, SegmentedControl, Input, Select, Modal } from '../ui';
 import { DayTrack, barsForWindow } from '../schedules/DayTrack';
@@ -128,6 +128,10 @@ function SceneEditor({ lights, scene, onClose, onSaved }: { lights: LightUnit[];
         <Button size="sm" variant="primary" loading={busy} disabled={includedCount === 0} onClick={() => void save()}>Save</Button>
       </>
     }>
+      <div style={{ fontSize: 13, color: 'var(--text-2)', lineHeight: 1.5 }}>
+        On restores the selected lights and brightness levels. Off switches the entire group off.
+        If every light is saved as Off, manual On turns them all on.
+      </div>
       <Input label="Scene name" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Movie night" />
       <div>
         <div className="pwr-eyebrow" style={{ marginBottom: 7 }}>Lights · {includedCount} selected</div>
@@ -137,33 +141,39 @@ function SceneEditor({ lights, scene, onClose, onSaved }: { lights: LightUnit[];
   );
 }
 
-export function ScenesSection({ lights, canControl, onScenesChanged }: { lights: LightUnit[]; canControl: boolean; onScenesChanged?: () => void }) {
-  const { data, refetch } = usePolling<ScenesResponse>(api.lights.scenes, 0);
-  // Favorites first (starred presets sit at the front of the grid); order otherwise preserved.
-  const scenes = useMemo(
-    () => [...(data?.scenes ?? [])].sort((a, b) => Number(!!b.favorite) - Number(!!a.favorite)),
-    [data],
-  );
+export function ScenesSection({ lights, scenes: presets, canControl, onScenesChanged, refreshLights }: {
+  lights: LightUnit[];
+  scenes: LightScene[];
+  canControl: boolean;
+  onScenesChanged: () => void;
+  refreshLights: () => Promise<void>;
+}) {
+  const scenes = [...presets].sort((a, b) => Number(!!b.favorite) - Number(!!a.favorite));
   const [editing, setEditing] = useState<LightScene | null | undefined>(undefined); // undefined=closed, null=new
   const [busyId, setBusyId] = useState<string | null>(null);
   const byId = useMemo(() => new Map(lights.map((l) => [l.id, l])), [lights]);
-  const savedScenes = () => { refetch(); onScenesChanged?.(); };
-
-  // A scene reads as "on" when all of its on-members are currently on.
-  const isOn = (s: LightScene) => {
-    const onMembers = s.members.filter((m) => m.on);
-    return onMembers.length > 0 && onMembers.every((m) => byId.get(m.lightId)?.power);
-  };
-  const apply = async (id: string, on: boolean) => {
-    setBusyId(id);
-    try { await api.lights.applyScene(id, on); } catch { /* ignore */ } finally { setBusyId(null); setTimeout(refetch, 1200); }
+  const [error, setError] = useState('');
+  const apply = async (scene: LightScene, on: boolean) => {
+    setBusyId(scene.id);
+    setError('');
+    try {
+      const result = await api.lights.applyScene(scene.id, on, on && scene.members.every((m) => !m.on));
+      if (result.failed) setError(scene.name + ' · Failed to switch ' + result.failed + ' of ' + scene.members.length + ' lights.');
+    } catch {
+      setError('Could not apply ' + scene.name + '. Check the lights and retry.');
+    } finally {
+      // Allow Tuya to report the new state before enabling another group command.
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      await refreshLights();
+      setBusyId(null);
+    }
   };
   const del = async (id: string) => {
     setBusyId(id);
-    try { await api.lights.deleteScene(id); } catch { /* ignore */ } finally { setBusyId(null); savedScenes(); }
+    try { await api.lights.deleteScene(id); } catch { /* ignore */ } finally { setBusyId(null); onScenesChanged(); }
   };
   const toggleFav = async (s: LightScene) => {
-    try { await api.lights.favoriteScene(s.id, !s.favorite); refetch(); } catch { /* best-effort — next poll re-syncs */ }
+    try { await api.lights.favoriteScene(s.id, !s.favorite); onScenesChanged(); } catch { /* best-effort — next poll re-syncs */ }
   };
 
   return (
@@ -173,12 +183,16 @@ export function ScenesSection({ lights, canControl, onScenesChanged }: { lights:
         <div style={{ fontSize: 14, fontWeight: 600, flex: 1 }}>Scenes</div>
         {canControl && <Button size="sm" variant="secondary" iconLeft={<Icon name="plus" size={14} />} onClick={() => setEditing(null)}>New</Button>}
       </div>
+      {error && <div role="alert" style={{ fontSize: 13, color: 'var(--danger)' }}>{error}</div>}
       {scenes.length === 0 ? (
         <div style={{ fontSize: 12.5, color: 'var(--text-3)' }}>No scenes yet. {canControl ? 'Create one to set several lights at once.' : ''}</div>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(160px, 1fr))', gap: 8 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 240px), 1fr))', gap: 8 }}>
           {scenes.map((s) => {
-            const on = isOn(s);
+            const allOffPreset = s.members.every((m) => !m.on);
+            const off = s.members.every((m) => byId.get(m.lightId)?.power === false);
+            const on = !off && s.members.every((m) => byId.get(m.lightId)?.power === (allOffPreset || m.on));
+            const state = on ? 'On' : off ? 'Off' : 'Mixed or unavailable';
             return (
               <div key={s.id} style={{ border: '1px solid var(--border-1)', borderRadius: 'var(--radius-md)', padding: 11, display: 'flex', flexDirection: 'column', gap: 9, background: 'var(--surface-1)' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
@@ -188,16 +202,29 @@ export function ScenesSection({ lights, canControl, onScenesChanged }: { lights:
                   {canControl && <button type="button" aria-label="Edit scene" onClick={() => setEditing(s)} style={{ background: 'none', border: 'none', color: 'var(--text-3)', cursor: 'pointer', padding: 2 }}><Icon name="pencil" size={13} /></button>}
                   {canControl && <button type="button" aria-label="Delete scene" onClick={() => void del(s.id)} style={{ background: 'none', border: 'none', color: 'var(--text-3)', cursor: 'pointer', padding: 2 }}><Icon name="trash-2" size={13} /></button>}
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <span style={{ flex: 1, fontSize: 11.5, color: on ? 'var(--solar)' : 'var(--text-3)', fontWeight: 600 }}>{on ? 'On' : 'Off'} · {s.members.length} light{s.members.length === 1 ? '' : 's'}</span>
-                  <Switch checked={on} disabled={!canControl || busyId === s.id} onChange={(e) => void apply(s.id, e.target.checked)} />
-                </div>
+                <span aria-live="polite" style={{ fontSize: 12, color: 'var(--text-2)' }}>
+                  {busyId === s.id ? 'Updating…' : state} · {s.members.length} light{s.members.length === 1 ? '' : 's'}
+                </span>
+                {canControl && (
+                  <div role="group" aria-label={s.name} style={{ display: 'flex', gap: 6 }}>
+                    {[true, false].map((target) => {
+                      const active = target ? on : off;
+                      return (
+                        <Button key={String(target)} aria-pressed={active} variant={active ? 'primary' : 'secondary'}
+                          disabled={busyId !== null || !s.members.length} style={{ flex: 1, minHeight: 44 }}
+                          onClick={() => void apply(s, target)}>
+                          {target ? 'On' : 'Off'}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             );
           })}
         </div>
       )}
-      {editing !== undefined && <SceneEditor lights={lights} scene={editing} onClose={() => setEditing(undefined)} onSaved={savedScenes} />}
+      {editing !== undefined && <SceneEditor lights={lights} scene={editing} onClose={() => setEditing(undefined)} onSaved={onScenesChanged} />}
     </Card>
   );
 }
