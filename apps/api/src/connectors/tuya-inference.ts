@@ -167,6 +167,14 @@ function isSensitiveAction(category: string, code: string): boolean {
   return SENSITIVE_CATEGORIES.has(category) || SENSITIVE_DP(code);
 }
 
+const ENTRY_CATEGORIES = new Set(['ms', 'jtmspro', 'jtmsbh', 'mk', 'ckmkzq']);
+
+/** Opens the house: any control of a door lock or garage opener, or an unlock/open-door action elsewhere. */
+export function opensEntry(category: string, cap: Pick<Capability, 'kind' | 'dp'>): boolean {
+  if (ENTRY_CATEGORIES.has(category)) return true;
+  return cap.kind === 'action' && /(^|_)(lock|unlock|open_door|door_control|garage)(_|$)|^remote_no_dp_key$/i.test(cap.dp);
+}
+
 /** Parse a Tuya spec DP's JSON `values` blob into its bounds/options. Returns an
  *  empty object for an absent or non-JSON blob. */
 function parseSpecValues(values?: string): { min?: number; max?: number; unit?: string; range?: string[] } {

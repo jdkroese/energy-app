@@ -46,6 +46,16 @@ export function clientIp(req: Request): string {
   return peer;
 }
 
+/** Key for per-address limits: one IPv6 network (/64) counts as one address. */
+export function limitAddress(ip: string): string {
+  if (isIP(ip) !== 6 || ip.includes('.')) return ip;
+  const [head, tail = ''] = ip.toLowerCase().split('::');
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  const gap = ip.includes('::') ? Array<string>(Math.max(0, 8 - left.length - right.length)).fill('0') : [];
+  return `${[...left, ...gap, ...right].slice(0, 4).map((g) => g.replace(/^0+(?=.)/, '')).join(':')}::/64`;
+}
+
 // ---- Same-origin state changes ------------------------------------------------------------
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -100,7 +110,7 @@ export function rejectUnsafePath(req: Request, res: Response, next: NextFunction
 
 /** Text of an error that is safe to return or log: query strings can carry keys and tokens. */
 export function safeMessage(e: unknown): string {
-  return String((e as Error)?.message ?? 'error').replace(/(https?:\/\/[^\s?"']+)\?[^\s"']*/gi, '$1');
+  return String((e as Error)?.message ?? 'error').slice(0, 500).replace(/(https?:\/\/[^\s?"']+)\?[^\s"']*/gi, '$1');
 }
 
 /** Last in the chain: body-parser/upload problems → a short 4xx, everything else → 500. No internals. */

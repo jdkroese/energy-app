@@ -4,6 +4,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { request } from 'node:http';
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { PASSWORD, startServer, type Role, type TestServer } from '../test-support/server';
 
 let s: TestServer;
@@ -175,6 +176,39 @@ test('guesses from one address do not lock the owner out elsewhere', async () =>
   for (let i = 0; i < 6; i++) assert.equal((await login('7.7.7.7', 'wrong-password')).status, 401);
   assert.equal((await login('7.7.7.7', PASSWORD)).status, 401);
   assert.equal((await login('6.6.6.6', PASSWORD)).status, 200);
+});
+
+test('sign-in codes work only in the browser that passed the password, and strangers cannot use up the tries', async () => {
+  const post = (path: string, data: object, headers: Record<string, string> = {}) =>
+    fetch(`${s.url}/api/auth/${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(data) });
+  const email = 'twostep@example.test';
+  const first = await post('login', { email, password: PASSWORD });
+  assert.equal((await body(first)).step, 'otp');
+  const cookie = (first.headers.get('set-cookie') ?? '').split(';')[0];
+  const hash = s.state().auth.otps.find((o: any) => o.userId === 'u-twostep').codeHash;
+  let code = '';
+  for (let i = 0; i < 1_000_000 && !code; i++) {
+    const c = String(i).padStart(6, '0');
+    if (createHash('sha256').update(c).digest('hex') === hash) code = c;
+  }
+  assert.ok(code);
+  for (let i = 0; i < 15; i++) assert.equal((await post('verify-otp', { email, code: '000000' }, { 'x-forwarded-for': '5.5.5.5' })).status, 401);
+  assert.equal((await post('verify-otp', { email, code })).status, 401);
+  assert.equal((await post('verify-otp', { email, code }, { cookie })).status, 200);
+  assert.equal((await post('verify-otp', { email, code }, { cookie })).status, 401);
+});
+
+test('recipe text is bounded and a price on a regular item is only for display', async () => {
+  const made = await body(await s.call('user', 'POST', '/api/kitchen/recipes', {
+    title: 'long', tags: ['t'.repeat(500)], season: ['constructor', 'summer'], ingredients: [{ name: 'n'.repeat(5000), es: 'e'.repeat(5000), qty: 1, unit: 'g' }],
+  }));
+  assert.equal(made.recipe.ingredients[0].name.length, 200);
+  assert.equal(made.recipe.tags[0].length, 60);
+  assert.deepEqual(made.recipe.season, ['summer']);
+  assert.equal(await status('kiosk', 'PUT', '/api/kitchen/plan', { date: new Date().toISOString().slice(0, 10), recipeId: 'http://'.repeat(14_000) }), 400);
+  await s.call('user', 'PUT', '/api/kitchen/staples', { staples: [{ name: 'neg', productId: '22222', priceEur: -890, defaultQty: 1 }, { name: 'pos', productId: '33333', priceEur: 5, defaultQty: 1 }] });
+  const { draft } = await body(await s.call('user', 'POST', '/api/kitchen/order/draft/from-plan', {}));
+  for (const l of draft.lines) assert.equal(l.priceEur ?? null, null);
 });
 
 test('odd input on the public account routes is refused quietly', async () => {

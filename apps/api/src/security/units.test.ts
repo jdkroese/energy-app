@@ -5,7 +5,11 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Request } from 'express';
-import { clientIp, jsonReviver, safeMessage } from './http';
+import { clientIp, jsonReviver, limitAddress, safeMessage } from './http';
+import { opensEntry } from '../connectors/tuya-inference';
+import { forbiddenKeywords } from '../kitchen/engine';
+import { rankRecipesByCoverage } from '../kitchen/whatcanimake';
+import { parseInvoiceText } from '../invoices/parse';
 import { publicFetch } from '../kitchen/ssrf';
 import { assertStrongPassword, verifyPassword as verify } from '../auth/password';
 import { rateLimited, resetLimit } from '../auth/ratelimit';
@@ -92,4 +96,41 @@ test('spend cap: price covers the shipped quantity, and recent fills count', asy
   assert.throws(() => assertRealFillAllowed(plan, 100), SpendCapError);
   assert.doesNotThrow(() => assertRealFillAllowed(plan, 2500));
   assert.throws(() => assertRealFillAllowed(plan, 2500, 600), SpendCapError);
+});
+
+test('spend cap: a line without a positive price never reaches the payload', () => {
+  const base = { source: 'staple', ingredientKey: 'k', unit: 'count', qty: 1, checked: true } as const;
+  const plan = buildCartPlan([
+    { ...base, id: 'a', label: 'big', productId: '1', priceEur: 900 },
+    { ...base, id: 'b', label: 'neg', productId: '2', priceEur: -890 },
+  ] as OrderLine[]);
+  assert.deepEqual(plan.items.map((i) => i.product_id), ['1']);
+  assert.equal(plan.totalEur, 900);
+});
+
+test('limits treat one IPv6 network as one address', () => {
+  assert.equal(limitAddress('2001:db8:1:2:3:4:5:6'), limitAddress('2001:DB8:1:2::9'));
+  assert.notEqual(limitAddress('2001:db8:1:2::1'), limitAddress('2001:db8:1:3::1'));
+  assert.equal(limitAddress('10.0.0.1'), '10.0.0.1');
+});
+
+test('locks and garage openers count as entry, child locks and plugs do not', () => {
+  assert.ok(opensEntry('ckmkzq', { kind: 'switch', dp: 'switch_1' }));
+  assert.ok(opensEntry('xx', { kind: 'action', dp: 'unlock_request' }));
+  assert.ok(!opensEntry('cz', { kind: 'switch', dp: 'child_lock' }));
+  assert.ok(!opensEntry('sgbj', { kind: 'action', dp: 'alarm_trigger' }));
+});
+
+test('free diet text is only ever text', () => {
+  assert.deepEqual(forbiddenKeywords({ allergies: [], dietRestrictions: ['constructor'] }), ['constructor']);
+});
+
+test('text handling stays fast on long input', () => {
+  const t0 = Date.now();
+  safeMessage(new Error('http://'.repeat(50_000)));
+  parseInvoiceText(`rmino Energxa P1 ${'1'.repeat(20_000)}`);
+  const ing = Array.from({ length: 100 }, (_, i) => ({ name: `word${i} `.repeat(25), es: `otro${i}`, qty: 1, unit: 'g' }));
+  const recipes = Array.from({ length: 100 }, (_, i) => ({ id: `r${i}`, ingredients: ing }));
+  rankRecipesByCoverage(recipes as never, Array.from({ length: 20 }, (_, i) => `term${i} word${i}`));
+  assert.ok(Date.now() - t0 < 5000);
 });

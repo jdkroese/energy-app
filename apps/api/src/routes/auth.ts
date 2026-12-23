@@ -25,10 +25,14 @@ import {
   SIGNIN_WINDOW_MS,
 } from '../auth/ratelimit';
 import { deliverOtp, deliverResetLink } from '../auth/deliver';
+import { endPending, isPending, PENDING_TTL_MS, startPending } from '../auth/pending';
+import { limitAddress } from '../security/http';
 import { clientIp, requireAdmin, requireAuth, userAgent } from '../auth/middleware';
 import {
   clearSessionCookie,
+  PENDING,
   readCookie,
+  setPendingCookie,
   setSessionCookie,
   setTrustedDeviceCookie,
   SID,
@@ -105,13 +109,14 @@ authRouter.post('/login', async (req: Request, res: Response) => {
   // Lockout is checked first; response is the same generic 401 to avoid
   // distinguishing locked vs. wrong-password (no enumeration / oracle).
   const ip = clientIp(req);
-  if (!email || isLockedOut(email, ip)) {
+  const net = limitAddress(ip);
+  if (!email || isLockedOut(email, net)) {
     res.status(401).json({ error: 'Invalid email or password' });
     return;
   }
 
   // Counted before the (slow) password check, so a burst of parallel guesses is bounded too.
-  const ipKey = `login:ip:${ip}`;
+  const ipKey = `login:ip:${net}`;
   const emailKey = `login:email:${email}`;
   const user = findUserByEmail(email);
   const knownAddress = !!user && store.get().auth.sessions.some((x) => x.userId === user.id && x.ip === ip);
@@ -127,13 +132,13 @@ authRouter.post('/login', async (req: Request, res: Response) => {
   // Always one bcrypt compare, so an unknown address answers as slowly as a known one.
   const ok = await verifyPassword(password, user?.passwordHash ?? null);
   if (!user || !ok) {
-    if (user) recordFailedLogin(email, ip); // only count attempts on real accounts
+    if (user) recordFailedLogin(email, net); // only count attempts on real accounts
     audit('sign-in failed', req, user?.id);
     res.status(401).json({ error: 'Invalid email or password' });
     return;
   }
 
-  clearLoginAttempts(email, ip);
+  clearLoginAttempts(email, net);
   resetLimit(ipKey);
   resetLimit(emailKey);
 
@@ -148,6 +153,7 @@ authRouter.post('/login', async (req: Request, res: Response) => {
       if (config.auth.debugSecrets) console.log(`[auth] login OTP for ${user.email}: ${code}`);
       await deliverOtp(user, code);
     }
+    setPendingCookie(res, startPending(user.id), PENDING_TTL_MS);
     res.json({ step: 'otp', channel: user.twoFactor.channel });
     return;
   }
@@ -168,7 +174,8 @@ authRouter.post('/verify-otp', async (req: Request, res: Response) => {
   const email = normalizeEmail(body.email);
   const code = str(body.code);
   const user = email ? findUserByEmail(email) : undefined;
-  if (!user) {
+  const pending = readCookie(req, PENDING);
+  if (!user || !isPending(pending, user.id)) {
     res.status(401).json({ error: 'Invalid or expired code' });
     return;
   }
@@ -182,6 +189,8 @@ authRouter.post('/verify-otp', async (req: Request, res: Response) => {
   }
 
   resetLimit(limitKey);
+  endPending(pending);
+  setPendingCookie(res, '', 0);
   signIn(req, res, user.id);
   audit('signed in with code', req, user.id);
 
@@ -227,7 +236,7 @@ authRouter.post('/request-reset', async (req: Request, res: Response) => {
   // when limited we simply skip the token mint + send.
   const limited =
     !email ||
-    rateLimited(`reset:ip:${clientIp(req)}`, RESET_MAX_PER_IP, RESET_WINDOW_MS) ||
+    rateLimited(`reset:ip:${limitAddress(clientIp(req))}`, RESET_MAX_PER_IP, RESET_WINDOW_MS) ||
     rateLimited(`reset:email:${email}`, RESET_MAX_PER_EMAIL, RESET_WINDOW_MS);
   // The wall-tablet account never signs in with a password, so it has nothing to reset.
   if (user && user.role !== 'kiosk' && !limited) {

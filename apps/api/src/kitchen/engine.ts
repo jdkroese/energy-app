@@ -95,8 +95,14 @@ function textMatchesAny(haystack: string[], needles: string[]): boolean {
   });
 }
 
+/** All names of a recipe as one lower-case text, kept per ingredient list: the planner asks often. */
+const namesCache = new WeakMap<object, { title: string; names: string[] }>();
 function ingredientNames(r: Pick<Recipe, 'title' | 'ingredients'>): string[] {
-  return r.ingredients.flatMap((i) => [i.name, i.es]).concat(r.title);
+  const hit = namesCache.get(r.ingredients);
+  if (hit && hit.title === r.title) return hit.names;
+  const names = [r.ingredients.flatMap((i) => [i.name, i.es]).concat(r.title).join('\n').toLowerCase()];
+  namesCache.set(r.ingredients, { title: r.title, names });
+  return names;
 }
 
 // ---- Diet restrictions (hard filter, like allergies) -----------------------------
@@ -142,6 +148,10 @@ export const DIET_RESTRICTION_KEYWORDS: Record<string, string[]> = {
   'lactose-free': DAIRY_KEYWORDS,
 };
 
+/** Keywords of a preset, or the free text itself (own keys only: the text is user input). */
+const dietKeywords = (restriction: string): string[] =>
+  Object.hasOwn(DIET_RESTRICTION_KEYWORDS, restriction) ? DIET_RESTRICTION_KEYWORDS[restriction] : [restriction];
+
 /**
  * The exhaustive keyword list a household forbids: every allergy term verbatim plus each
  * diet restriction expanded via DIET_RESTRICTION_KEYWORDS (free-text restrictions match
@@ -151,7 +161,7 @@ export const DIET_RESTRICTION_KEYWORDS: Record<string, string[]> = {
 export function forbiddenKeywords(h: Pick<Household, 'allergies' | 'dietRestrictions'>): string[] {
   const out: string[] = [...(h.allergies ?? [])];
   for (const restriction of h.dietRestrictions ?? []) {
-    out.push(...(DIET_RESTRICTION_KEYWORDS[restriction] ?? [restriction]));
+    out.push(...(dietKeywords(restriction)));
   }
   return out;
 }
@@ -351,7 +361,7 @@ export function isEligible(r: RecipeSlim, ctx: ScoreContext): boolean {
   const names = ingredientNames(r);
   if (h.allergies.length && textMatchesAny(names, h.allergies)) return false;
   for (const restriction of h.dietRestrictions ?? []) {
-    const keywords = DIET_RESTRICTION_KEYWORDS[restriction] ?? [restriction];
+    const keywords = dietKeywords(restriction);
     if (textMatchesAny(names, keywords)) return false;
   }
   return true;

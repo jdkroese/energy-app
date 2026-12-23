@@ -29,7 +29,7 @@ import {
   weekStartOf,
 } from '../kitchen/engine';
 import { enrichLines } from '../kitchen/enrich';
-import { assertRealFillAllowed, assertUnderSpendCap, buildCartPlan, lineQuantity, SpendCapError, wireLines } from '../kitchen/cart';
+import { assertRealFillAllowed, assertUnderSpendCap, buildCartPlan, SpendCapError, storedUnitEur, wireLines } from '../kitchen/cart';
 import { applySuggestion, buildSuggestions, isMuted, muteKey } from '../kitchen/suggestions';
 import { cleanAnswer, rankRecipesByCoverage } from '../kitchen/whatcanimake';
 import {
@@ -94,7 +94,17 @@ function importLimit(req: Request, res: Response, next: NextFunction): void {
   next();
 }
 
+function recipeLimit(req: Request, res: Response, next: NextFunction): void {
+  if (rateLimited(`recipe:${req.user?.id}`, 120, 60 * 60_000)) return limited(res);
+  next();
+}
+
 const MAX_QUESTION = 1000;
+const MAX_RECIPES = 5000;
+/** Strings of a list in a body: only text, each bounded. */
+const texts = (v: unknown[], maxItems: number, maxLen: number): string[] =>
+  v.filter((x): x is string => typeof x === 'string').slice(0, maxItems).map((s) => s.slice(0, maxLen));
+const SEASONS = new Set(['spring', 'summer', 'autumn', 'winter']);
 const MAX_LIST = 500;
 
 /** A web address a recipe may carry (it ends up in links and is fetched by the server), or null. */
@@ -137,11 +147,11 @@ kitchenRouter.put(
       const h = d.household;
       if (typeof b.adults === 'number') h.adults = Math.max(1, Math.min(12, Math.round(b.adults)));
       if (typeof b.kids === 'number') h.kids = Math.max(0, Math.min(12, Math.round(b.kids)));
-      if (Array.isArray(b.allergies)) h.allergies = b.allergies.filter((x): x is string => typeof x === 'string').slice(0, 30);
+      if (Array.isArray(b.allergies)) h.allergies = texts(b.allergies, 30, 60);
       if (Array.isArray(b.dietRestrictions))
-        h.dietRestrictions = b.dietRestrictions.filter((x): x is string => typeof x === 'string').slice(0, 30);
-      if (Array.isArray(b.dislikes)) h.dislikes = b.dislikes.filter((x): x is string => typeof x === 'string').slice(0, 30);
-      if (Array.isArray(b.loves)) h.loves = b.loves.filter((x): x is string => typeof x === 'string').slice(0, 30);
+        h.dietRestrictions = texts(b.dietRestrictions, 30, 60);
+      if (Array.isArray(b.dislikes)) h.dislikes = texts(b.dislikes, 30, 60);
+      if (Array.isArray(b.loves)) h.loves = texts(b.loves, 30, 60);
       if (typeof b.weeknightMaxMin === 'number') h.weeknightMaxMin = Math.max(10, Math.min(180, b.weeknightMaxMin));
       if (b.cuisineWeights && typeof b.cuisineWeights === 'object') {
         for (const c of CUISINES) {
@@ -166,7 +176,7 @@ kitchenRouter.put(
       }
       if (typeof b.seasonalLocal === 'boolean') h.seasonalLocal = b.seasonalLocal;
       if (Array.isArray(b.boostIngredients))
-        h.boostIngredients = b.boostIngredients.filter((x): x is string => typeof x === 'string').slice(0, 30);
+        h.boostIngredients = texts(b.boostIngredients, 30, 60);
       return h;
     });
     return { ts: ts(), household };
@@ -244,12 +254,12 @@ function sanitizeRecipe(body: Partial<Recipe>, existing?: Recipe): Omit<Recipe, 
   const ingredients = Array.isArray(body.ingredients)
     ? body.ingredients
         .filter((i) => i && typeof i === 'object' && typeof (i as { es?: unknown }).es === 'string')
-        .slice(0, 200)
+        .slice(0, 100)
         .map((i) => ({
-          name: String(i.name ?? i.es),
-          es: String(i.es),
+          name: String(i.name ?? i.es).slice(0, 200),
+          es: String(i.es).slice(0, 200),
           qty: typeof i.qty === 'number' && Number.isFinite(i.qty) ? i.qty : null,
-          unit: String(i.unit ?? 'count'),
+          unit: String(i.unit ?? 'count').slice(0, 30),
           ...(i.pantryStaple ? { pantryStaple: true as const } : {}),
         }))
     : existing?.ingredients ?? [];
@@ -259,7 +269,7 @@ function sanitizeRecipe(body: Partial<Recipe>, existing?: Recipe): Omit<Recipe, 
         .slice(0, 200)
         .map((s) => ({
           phase: s.phase === 'mise' ? ('mise' as const) : ('cook' as const),
-          text: String(s.text),
+          text: String(s.text).slice(0, 4000),
           ...(typeof s.timerSec === 'number' ? { timerSec: s.timerSec } : {}),
         }))
     : existing?.steps ?? [];
@@ -274,10 +284,10 @@ function sanitizeRecipe(body: Partial<Recipe>, existing?: Recipe): Omit<Recipe, 
         : existing?.servingsBase ?? 4,
     prepMin: typeof body.prepMin === 'number' ? Math.max(0, body.prepMin) : existing?.prepMin ?? 15,
     cookMin: typeof body.cookMin === 'number' ? Math.max(0, body.cookMin) : existing?.cookMin ?? 30,
-    tags: Array.isArray(body.tags) ? body.tags.filter((t): t is string => typeof t === 'string') : existing?.tags ?? [],
+    tags: Array.isArray(body.tags) ? texts(body.tags, 30, 60) : existing?.tags ?? [],
     cuisine,
     ...(typeof body.kidScore === 'number' ? { kidScore: Math.max(0, Math.min(1, body.kidScore)) } : existing?.kidScore != null ? { kidScore: existing.kidScore } : {}),
-    ...(Array.isArray(body.season) ? { season: body.season } : existing?.season ? { season: existing.season } : {}),
+    ...(Array.isArray(body.season) ? { season: body.season.filter((x) => SEASONS.has(x)).slice(0, 4) } : existing?.season ? { season: existing.season } : {}),
     ...(body.nutrition && typeof body.nutrition === 'object'
       ? {
           nutrition: {
@@ -291,7 +301,7 @@ function sanitizeRecipe(body: Partial<Recipe>, existing?: Recipe): Omit<Recipe, 
       : existing?.nutrition
         ? { nutrition: existing.nutrition }
         : {}),
-    tools: Array.isArray(body.tools) ? body.tools.filter((t): t is string => typeof t === 'string') : existing?.tools ?? [],
+    tools: Array.isArray(body.tools) ? texts(body.tools, 30, 80) : existing?.tools ?? [],
     ingredients,
     steps,
     lastCookedAt: existing?.lastCookedAt ?? null,
@@ -301,7 +311,9 @@ function sanitizeRecipe(body: Partial<Recipe>, existing?: Recipe): Omit<Recipe, 
 
 kitchenRouter.post(
   '/recipes',
+  recipeLimit,
   wrap((req) => {
+    if (recipesRepo.count() >= MAX_RECIPES) throw badInput('the recipe library is full');
     const clean = sanitizeRecipe((req.body ?? {}) as Partial<Recipe>);
     const now = ts();
     const recipe: Recipe = { ...clean, id: kitchen.newId('recipe'), createdAt: now, updatedAt: now };
@@ -317,6 +329,7 @@ kitchenRouter.post(
   wrap(async (req) => {
     const url = String((req.body as { url?: unknown })?.url ?? '').trim();
     if (!url || url.length > 2000) throw badInput('body.url required');
+    if (recipesRepo.count() >= MAX_RECIPES) throw badInput('the recipe library is full');
     const result = await importRecipeFromUrl(url);
     if (!result.ok || !result.recipe) {
       return { ts: ts(), ok: false, prefill: result.prefill, detail: result.detail };
@@ -747,6 +760,7 @@ kitchenRouter.put(
         }
       }
       if (b.recipeId !== undefined && b.recipeId !== null) {
+        if (typeof b.recipeId !== 'string' || b.recipeId.length > 100) throw badInput('recipe not found');
         if (!recipesRepo.exists(String(b.recipeId))) throw badInput(`recipe ${b.recipeId} not found`);
         day.recipeId = b.recipeId;
         day.pinned = true; // a hand-pick is a pin — it survives re-suggest
@@ -922,7 +936,7 @@ kitchenRouter.put(
           defaultQty: typeof s.defaultQty === 'number' && s.defaultQty > 0 ? Math.min(99, Math.round(s.defaultQty)) : 1,
           cadence: s.cadence === 'biweekly' || s.cadence === 'monthly' ? s.cadence : 'weekly',
           lastOrderedAt: typeof s.lastOrderedAt === 'string' ? s.lastOrderedAt : null,
-          priceEur: typeof s.priceEur === 'number' ? s.priceEur : null,
+          priceEur: typeof s.priceEur === 'number' && s.priceEur >= 0 ? s.priceEur : null,
         }));
       return d.staples;
     });
@@ -983,10 +997,6 @@ kitchenRouter.put(
     if (Array.isArray(b.lines)) {
       const incoming = b.lines as Partial<OrderLine>[];
       const stored = current.lines;
-      const unitEurFor = (productId: string | null): { unitEur?: number } => {
-        const prev = productId ? stored.find((x) => x.productId === productId && (x.unitEur ?? x.priceEur) != null) : undefined;
-        return prev ? { unitEur: prev.unitEur ?? prev.priceEur! / lineQuantity(prev) } : {};
-      };
       current.lines = incoming
         .filter((l) => l && typeof l === 'object' && typeof l.label === 'string')
         .slice(0, MAX_LIST)
@@ -1005,7 +1015,7 @@ kitchenRouter.put(
           ...(l.incomparable ? { incomparable: true } : {}),
           // Prices are the server's: the last looked-up unit price is carried over from the stored
           // draft (enrichLines refreshes it); a price in the request is ignored.
-          ...unitEurFor(typeof l.productId === 'string' ? l.productId : null),
+          ...storedUnitEur(stored, typeof l.productId === 'string' ? l.productId : null),
         }));
     }
     if (b.status === 'draft' || b.status === 'submitted') current.status = b.status;
@@ -1098,7 +1108,8 @@ kitchenRouter.post(
         unit: 'count',
         checked: due,
         ...(due ? {} : { pantry: true }),
-        priceEur: s.priceEur != null ? Math.round(s.priceEur * s.defaultQty * 100) / 100 : null,
+        // The staple's own price is a display value from the client; the order uses looked-up prices.
+        ...storedUnitEur(d.orderDraft.lines, s.productId),
       });
     }
 

@@ -12,7 +12,7 @@ const TIMEOUT_MS = 10_000;
 /** Bounds on what one imported page can make us process and store. */
 const MAX_HTML_CHARS = 3_000_000;
 const MAX_LD_NODES = 10_000;
-const MAX_ITEMS = 200;
+const MAX_ITEMS = 100;
 const MAX_LINE = 300;
 const MAX_STEP = 4000;
 const UA =

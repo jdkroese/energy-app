@@ -892,7 +892,7 @@ app.post(
         dp: body.dp,
         kind: body.kind as never,
         value: body.value,
-      });
+      }, req.user?.role === "admin");
     }
     return commandDevice(
       String(req.params.id),

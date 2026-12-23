@@ -68,7 +68,10 @@ export async function startServer(opts: { state?: Record<string, unknown>; env?:
       passwordHash: role === 'kiosk' ? null : passwordHash,
       twoFactor: { enabled: false, channel: 'email' },
       createdAt: now,
-    })),
+    })).concat([{
+      id: 'u-twostep', email: 'twostep@example.test', name: 'user', role: 'user', passwordHash,
+      twoFactor: { enabled: true, channel: 'email' }, createdAt: now,
+    }]),
     sessions: roles.map((role) => ({
       tokenHash: sha256(sid(role)), userId: `u-${role}`, createdAt: now, expiresAt: now + 30 * DAY, ua: 'test', ip: '127.0.0.1',
     })),
