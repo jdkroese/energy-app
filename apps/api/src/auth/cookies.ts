@@ -9,6 +9,8 @@ import { SESSION_TTL_MS, TRUSTED_DEVICE_TTL_MS } from './tokens';
 
 export const SID = 'sid';
 export const TDID = 'tdid';
+/** Proof that this browser passed the password step and may now enter a sign-in code. */
+export const PENDING = 'signin';
 
 const isProd = (): boolean => process.env.NODE_ENV === 'production';
 
@@ -57,4 +59,9 @@ export function setTrustedDeviceCookie(res: Response, token: string): void {
       maxAge: Math.floor(TRUSTED_DEVICE_TTL_MS / 1000),
     }),
   );
+}
+
+/** Short-lived; '' clears it. */
+export function setPendingCookie(res: Response, token: string, ttlMs: number): void {
+  appendSetCookie(res, serialize(PENDING, token, { ...baseOptions(), maxAge: token ? Math.floor(ttlMs / 1000) : 0 }));
 }

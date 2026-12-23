@@ -9,7 +9,9 @@
 // guardrail settings are admin-gated.
 
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import { requireAdmin } from '../auth/middleware';
+import { blockKiosk, requireAdmin } from '../auth/middleware';
+import { AI_MAX_PER_10_MIN, AI_MAX_PER_DAY, IMPORT_MAX_PER_HOUR, rateLimited } from '../auth/ratelimit';
+import { isUnsafeKey, safeMessage } from '../security/http';
 import * as mercadona from '../connectors/mercadona';
 import * as mercadonaAuth from '../connectors/mercadona-auth';
 import * as claude from '../connectors/claude';
@@ -27,7 +29,7 @@ import {
   weekStartOf,
 } from '../kitchen/engine';
 import { enrichLines } from '../kitchen/enrich';
-import { assertRealFillAllowed, assertUnderSpendCap, buildCartPlan, SpendCapError, wireLines } from '../kitchen/cart';
+import { assertRealFillAllowed, assertUnderSpendCap, buildCartPlan, SpendCapError, storedUnitEur, wireLines } from '../kitchen/cart';
 import { applySuggestion, buildSuggestions, isMuted, muteKey } from '../kitchen/suggestions';
 import { cleanAnswer, rankRecipesByCoverage } from '../kitchen/whatcanimake';
 import {
@@ -71,25 +73,68 @@ const wrap =
     } catch (e) {
       const err = e as Error & { code?: string };
       const isInput = err.code === 'BAD_INPUT';
-      res.status(isInput ? 400 : 502).json({ error: err.message, code: err.code ?? 'UPSTREAM' });
+      res.status(isInput ? 400 : 502).json({ error: safeMessage(err), code: err.code ?? 'UPSTREAM' });
     }
   };
+
+/** Bound what one account can spend on paid AI calls and server-side page fetches. */
+function limited(res: Response): void {
+  res.status(429).json({ error: 'Too many requests — try again later', code: 'RATE_LIMITED' });
+}
+function aiBudgetSpent(req: Request): boolean {
+  const id = req.user?.id;
+  return rateLimited(`ai:10m:${id}`, AI_MAX_PER_10_MIN, 10 * 60_000) || rateLimited(`ai:day:${id}`, AI_MAX_PER_DAY, 24 * 60 * 60_000);
+}
+function aiLimit(req: Request, res: Response, next: NextFunction): void {
+  if (aiBudgetSpent(req)) return limited(res);
+  next();
+}
+function importLimit(req: Request, res: Response, next: NextFunction): void {
+  if (rateLimited(`import:${req.user?.id}`, IMPORT_MAX_PER_HOUR, 60 * 60_000)) return limited(res);
+  next();
+}
+
+function planLimit(req: Request, res: Response, next: NextFunction): void {
+  if (rateLimited(`plan:${req.user?.id}`, 60, 60_000)) return limited(res);
+  next();
+}
+function recipeLimit(req: Request, res: Response, next: NextFunction): void {
+  if (rateLimited(`recipe:${req.user?.id}`, 120, 60 * 60_000)) return limited(res);
+  next();
+}
+
+const MAX_QUESTION = 1000;
+const MAX_RECIPES = 5000;
+const MAX_INGREDIENT_TEXT = 12_000;
+/** A shop product id as it appears in shop addresses. */
+const productIdOf = (v: unknown): string | null =>
+  typeof v === 'string' && /^[\w.-]{1,40}$/.test(v) && !/^\.+$/.test(v) ? v : null;
+/** Strings of a list in a body: only text, each bounded. */
+const texts = (v: unknown[], maxItems: number, maxLen: number): string[] =>
+  v.filter((x): x is string => typeof x === 'string').slice(0, maxItems).map((s) => s.slice(0, maxLen));
+const SEASONS = new Set(['spring', 'summer', 'autumn', 'winter']);
+const MAX_LIST = 500;
+
+/** A web address a recipe may carry (it ends up in links and is fetched by the server), or null. */
+function httpUrl(raw: string): string | null {
+  try {
+    const u = new URL(raw.trim());
+    return (u.protocol === 'https:' || u.protocol === 'http:') && raw.length <= 2000 ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
+/** A recipe photo: a web address or a photo this server stored itself. */
+const photoUrl = (raw: string): string | null => (/^\/api\/kitchen\/photos\/[\w-]+$/.test(raw) ? raw : httpUrl(raw));
 
 const ts = () => new Date().toISOString();
 
 /**
  * Kiosk authority (P3, docs/32/38): the wall tablet may quick-add, log "cooked!" and run
  * timers, but must NEVER reach money-adjacent surfaces. The mounted router runs behind
- * the global requireAuth (a kiosk session passes), so the cart fill gets this explicit
- * block; account link/unlink + guardrail/Intelligence settings are requireAdmin already.
+ * the global requireAuth (a kiosk session passes), so the cart fill gets an explicit
+ * blockKiosk; account link/unlink + guardrail/Intelligence settings are requireAdmin already.
  */
-function blockKiosk(req: Request, res: Response, next: NextFunction): void {
-  if (req.user?.role === 'kiosk') {
-    res.status(403).json({ error: 'not available on the wall tablet' });
-    return;
-  }
-  next();
-}
 
 export const kitchenRouter = Router();
 
@@ -110,11 +155,11 @@ kitchenRouter.put(
       const h = d.household;
       if (typeof b.adults === 'number') h.adults = Math.max(1, Math.min(12, Math.round(b.adults)));
       if (typeof b.kids === 'number') h.kids = Math.max(0, Math.min(12, Math.round(b.kids)));
-      if (Array.isArray(b.allergies)) h.allergies = b.allergies.filter((x): x is string => typeof x === 'string').slice(0, 30);
+      if (Array.isArray(b.allergies)) h.allergies = texts(b.allergies, 30, 60);
       if (Array.isArray(b.dietRestrictions))
-        h.dietRestrictions = b.dietRestrictions.filter((x): x is string => typeof x === 'string').slice(0, 30);
-      if (Array.isArray(b.dislikes)) h.dislikes = b.dislikes.filter((x): x is string => typeof x === 'string').slice(0, 30);
-      if (Array.isArray(b.loves)) h.loves = b.loves.filter((x): x is string => typeof x === 'string').slice(0, 30);
+        h.dietRestrictions = texts(b.dietRestrictions, 30, 60);
+      if (Array.isArray(b.dislikes)) h.dislikes = texts(b.dislikes, 30, 60);
+      if (Array.isArray(b.loves)) h.loves = texts(b.loves, 30, 60);
       if (typeof b.weeknightMaxMin === 'number') h.weeknightMaxMin = Math.max(10, Math.min(180, b.weeknightMaxMin));
       if (b.cuisineWeights && typeof b.cuisineWeights === 'object') {
         for (const c of CUISINES) {
@@ -139,7 +184,7 @@ kitchenRouter.put(
       }
       if (typeof b.seasonalLocal === 'boolean') h.seasonalLocal = b.seasonalLocal;
       if (Array.isArray(b.boostIngredients))
-        h.boostIngredients = b.boostIngredients.filter((x): x is string => typeof x === 'string').slice(0, 30);
+        h.boostIngredients = texts(b.boostIngredients, 30, 60);
       return h;
     });
     return { ts: ts(), household };
@@ -211,44 +256,47 @@ kitchenRouter.get(
 );
 
 function sanitizeRecipe(body: Partial<Recipe>, existing?: Recipe): Omit<Recipe, 'id' | 'createdAt' | 'updatedAt'> {
-  const title = (body.title ?? existing?.title ?? '').toString().trim();
+  const title = (body.title ?? existing?.title ?? '').toString().trim().slice(0, 200);
   if (!title) throw badInput('recipe needs a title');
   const cuisine: Cuisine = CUISINES.includes(body.cuisine as Cuisine) ? (body.cuisine as Cuisine) : (existing?.cuisine ?? 'global');
   const ingredients = Array.isArray(body.ingredients)
     ? body.ingredients
         .filter((i) => i && typeof i === 'object' && typeof (i as { es?: unknown }).es === 'string')
+        .slice(0, 100)
         .map((i) => ({
-          name: String(i.name ?? i.es),
-          es: String(i.es),
+          name: String(i.name ?? i.es).slice(0, 200),
+          es: String(i.es).slice(0, 200),
           qty: typeof i.qty === 'number' && Number.isFinite(i.qty) ? i.qty : null,
-          unit: String(i.unit ?? 'count'),
+          unit: String(i.unit ?? 'count').slice(0, 30),
           ...(i.pantryStaple ? { pantryStaple: true as const } : {}),
         }))
     : existing?.ingredients ?? [];
+  if (ingredients.reduce((n, i) => n + i.name.length + i.es.length, 0) > MAX_INGREDIENT_TEXT) throw badInput('the ingredient list is too long');
   const steps = Array.isArray(body.steps)
     ? body.steps
         .filter((s) => s && typeof (s as { text?: unknown }).text === 'string')
+        .slice(0, 200)
         .map((s) => ({
           phase: s.phase === 'mise' ? ('mise' as const) : ('cook' as const),
-          text: String(s.text),
+          text: String(s.text).slice(0, 4000),
           ...(typeof s.timerSec === 'number' ? { timerSec: s.timerSec } : {}),
         }))
     : existing?.steps ?? [];
   return {
     title,
-    photo: typeof body.photo === 'string' ? body.photo : existing?.photo ?? null,
+    photo: typeof body.photo === 'string' ? photoUrl(body.photo) : existing?.photo ?? null,
     source: body.source === 'url' || body.source === 'seed' || body.source === 'ai' ? body.source : existing?.source ?? 'manual',
-    ...(typeof body.sourceUrl === 'string' ? { sourceUrl: body.sourceUrl } : existing?.sourceUrl ? { sourceUrl: existing.sourceUrl } : {}),
+    ...(typeof body.sourceUrl === 'string' && httpUrl(body.sourceUrl) ? { sourceUrl: httpUrl(body.sourceUrl)! } : existing?.sourceUrl ? { sourceUrl: existing.sourceUrl } : {}),
     servingsBase:
       typeof body.servingsBase === 'number' && body.servingsBase > 0
-        ? Math.min(24, Math.round(body.servingsBase))
+        ? Math.min(24, Math.max(1, Math.round(body.servingsBase)))
         : existing?.servingsBase ?? 4,
     prepMin: typeof body.prepMin === 'number' ? Math.max(0, body.prepMin) : existing?.prepMin ?? 15,
     cookMin: typeof body.cookMin === 'number' ? Math.max(0, body.cookMin) : existing?.cookMin ?? 30,
-    tags: Array.isArray(body.tags) ? body.tags.filter((t): t is string => typeof t === 'string') : existing?.tags ?? [],
+    tags: Array.isArray(body.tags) ? texts(body.tags, 30, 60) : existing?.tags ?? [],
     cuisine,
     ...(typeof body.kidScore === 'number' ? { kidScore: Math.max(0, Math.min(1, body.kidScore)) } : existing?.kidScore != null ? { kidScore: existing.kidScore } : {}),
-    ...(Array.isArray(body.season) ? { season: body.season } : existing?.season ? { season: existing.season } : {}),
+    ...(Array.isArray(body.season) ? { season: body.season.filter((x) => SEASONS.has(x)).slice(0, 4) } : existing?.season ? { season: existing.season } : {}),
     ...(body.nutrition && typeof body.nutrition === 'object'
       ? {
           nutrition: {
@@ -262,7 +310,7 @@ function sanitizeRecipe(body: Partial<Recipe>, existing?: Recipe): Omit<Recipe, 
       : existing?.nutrition
         ? { nutrition: existing.nutrition }
         : {}),
-    tools: Array.isArray(body.tools) ? body.tools.filter((t): t is string => typeof t === 'string') : existing?.tools ?? [],
+    tools: Array.isArray(body.tools) ? texts(body.tools, 30, 80) : existing?.tools ?? [],
     ingredients,
     steps,
     lastCookedAt: existing?.lastCookedAt ?? null,
@@ -272,7 +320,9 @@ function sanitizeRecipe(body: Partial<Recipe>, existing?: Recipe): Omit<Recipe, 
 
 kitchenRouter.post(
   '/recipes',
+  recipeLimit,
   wrap((req) => {
+    if (recipesRepo.count() >= MAX_RECIPES) throw badInput('the recipe library is full');
     const clean = sanitizeRecipe((req.body ?? {}) as Partial<Recipe>);
     const now = ts();
     const recipe: Recipe = { ...clean, id: kitchen.newId('recipe'), createdAt: now, updatedAt: now };
@@ -284,15 +334,18 @@ kitchenRouter.post(
 // URL import — JSON-LD first, Claude when Intelligence is on, manual prefill otherwise.
 kitchenRouter.post(
   '/recipes/import',
+  importLimit,
   wrap(async (req) => {
     const url = String((req.body as { url?: unknown })?.url ?? '').trim();
-    if (!url) throw badInput('body.url required');
+    if (!url || url.length > 2000) throw badInput('body.url required');
+    if (recipesRepo.count() >= MAX_RECIPES) throw badInput('the recipe library is full');
     const result = await importRecipeFromUrl(url);
     if (!result.ok || !result.recipe) {
       return { ts: ts(), ok: false, prefill: result.prefill, detail: result.detail };
     }
     const now = ts();
-    const recipe: Recipe = { ...result.recipe, id: kitchen.newId('recipe'), createdAt: now, updatedAt: now };
+    const photo = result.recipe.photo ? photoUrl(result.recipe.photo) : null; // chosen by the imported page
+    const recipe: Recipe = { ...result.recipe, photo, id: kitchen.newId('recipe'), createdAt: now, updatedAt: now };
     recipesRepo.insertRecipe(recipe);
     logEvent({
       class: 'system',
@@ -376,7 +429,7 @@ function onHandParam(req: Request): string[] {
   if (!Array.isArray(raw)) throw badInput('body.ingredients array required');
   const terms = raw
     .filter((x): x is string => typeof x === 'string')
-    .map((s) => s.trim())
+    .map((s) => s.trim().slice(0, 80))
     .filter(Boolean)
     .slice(0, 20);
   if (!terms.length) throw badInput('body.ingredients array required');
@@ -396,6 +449,7 @@ kitchenRouter.post(
 // the cooking-suggestions feature toggle; fails SOFT (ok:false) to the deterministic list.
 kitchenRouter.post(
   '/what-can-i-make/ideas',
+  aiLimit,
   wrap(async (req) => {
     const terms = onHandParam(req);
     if (!claude.isFeatureEnabled('cookingSuggestions')) {
@@ -430,12 +484,13 @@ kitchenRouter.post(
 // SOFT (ok:false) on off/parse/upstream errors — the deterministic finder still carries.
 kitchenRouter.post(
   '/what-can-i-make/answer',
+  aiLimit,
   wrap(async (req) => {
-    const question = String((req.body as { question?: unknown })?.question ?? '').trim();
+    const question = String((req.body as { question?: unknown })?.question ?? '').trim().slice(0, MAX_QUESTION);
     if (!question) throw badInput('body.question required');
     const onHandRaw = (req.body as { onHand?: unknown })?.onHand;
     const onHand = Array.isArray(onHandRaw)
-      ? onHandRaw.filter((x): x is string => typeof x === 'string').map((s) => s.trim()).filter(Boolean).slice(0, 20)
+      ? onHandRaw.filter((x): x is string => typeof x === 'string').map((s) => s.trim().slice(0, 80)).filter(Boolean).slice(0, 20)
       : [];
     if (!claude.isFeatureEnabled('cookingSuggestions')) {
       return { ts: ts(), ok: false, reason: 'intelligence-off', libraryIds: [], ideas: [] };
@@ -492,13 +547,14 @@ const GEN_CACHE_MAX = 40;
 
 kitchenRouter.post(
   '/recipes/generate',
+  aiLimit,
   wrap(async (req) => {
     const b = (req.body ?? {}) as { question?: unknown; ingredients?: unknown; count?: unknown };
-    const question = typeof b.question === 'string' ? b.question.trim() : '';
+    const question = typeof b.question === 'string' ? b.question.trim().slice(0, MAX_QUESTION) : '';
     const ingredients = Array.isArray(b.ingredients)
       ? b.ingredients
           .filter((x): x is string => typeof x === 'string')
-          .map((s) => s.trim())
+          .map((s) => s.trim().slice(0, 80))
           .filter(Boolean)
           .slice(0, 20)
       : [];
@@ -598,7 +654,7 @@ kitchenRouter.get('/photos/:recipeId', (req: Request, res: Response) => {
   }
   res.setHeader('Content-Type', file.contentType);
   res.setHeader('Content-Length', String(file.buffer.length));
-  res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+  res.setHeader('Cache-Control', 'private, max-age=604800, immutable');
   res.end(file.buffer);
 });
 
@@ -663,15 +719,19 @@ function planFor(weekStart: string): MealPlan {
 
 function weekParam(req: Request): string {
   const raw = String(req.query.week ?? '').trim();
-  if (raw && /^\d{4}-\d{2}-\d{2}$/.test(raw)) return weekStartOf(new Date(`${raw}T12:00:00`));
-  return weekStartOf(new Date());
+  if (!raw || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return weekStartOf(new Date());
+  const day = new Date(`${raw}T12:00:00`);
+  if (!(Math.abs(day.getTime() - Date.now()) < 400 * 24 * 60 * 60_000)) throw badInput('week out of range');
+  return weekStartOf(day);
 }
 
 kitchenRouter.get(
   '/plan',
   wrap((req) => {
     const weekStart = weekParam(req);
-    return { ts: ts(), plan: planFor(weekStart) };
+    const d = kitchen.get();
+    // Reading a week does not store it; the first change does (planFor).
+    return { ts: ts(), plan: d.plans[weekStart] ?? emptyPlan(weekStart, d.household.adults + d.household.kids) };
   }),
 );
 
@@ -709,6 +769,7 @@ kitchenRouter.put(
         }
       }
       if (b.recipeId !== undefined && b.recipeId !== null) {
+        if (typeof b.recipeId !== 'string' || b.recipeId.length > 100) throw badInput('recipe not found');
         if (!recipesRepo.exists(String(b.recipeId))) throw badInput(`recipe ${b.recipeId} not found`);
         day.recipeId = b.recipeId;
         day.pinned = true; // a hand-pick is a pin — it survives re-suggest
@@ -729,6 +790,7 @@ kitchenRouter.put(
 // Deterministic engine — no LLM. body {day?} re-suggests a single slot.
 kitchenRouter.post(
   '/plan/suggest',
+  planLimit,
   wrap((req) => {
     const weekStart = weekParam(req);
     const b = (req.body ?? {}) as { day?: string };
@@ -754,8 +816,9 @@ kitchenRouter.post(
 // library keyword fallback when the feature is off/unavailable (docs/39).
 kitchenRouter.post(
   '/plan/ask',
+  aiLimit,
   wrap(async (req) => {
-    const text = String((req.body as { text?: unknown })?.text ?? '').trim();
+    const text = String((req.body as { text?: unknown })?.text ?? '').trim().slice(0, MAX_QUESTION);
     if (!text) throw badInput('body.text required');
     const fallback = () => {
       const words = text
@@ -806,12 +869,13 @@ const REQUEST_LIMIT = 6;
 
 kitchenRouter.post(
   '/plan/request',
+  planLimit,
   wrap(async (req) => {
     const weekStart = weekParam(req);
     const b = (req.body ?? {}) as { date?: unknown; text?: unknown; excludeIds?: unknown };
     const date = String(b.date ?? '').trim();
     if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) throw badInput('body.date (YYYY-MM-DD) required');
-    const text = typeof b.text === 'string' ? b.text.trim() : '';
+    const text = typeof b.text === 'string' ? b.text.trim().slice(0, MAX_QUESTION) : '';
     const excludeIds = Array.isArray(b.excludeIds) ? b.excludeIds.filter((x): x is string => typeof x === 'string') : [];
     planFor(weekStart);
     const d = kitchen.get();
@@ -827,7 +891,7 @@ kitchenRouter.post(
 
     let ordered = ranked;
     let aiUsed = false;
-    if (text && ranked.length > 1 && claude.isFeatureEnabled('plannerRequestBox')) {
+    if (text && ranked.length > 1 && claude.isFeatureEnabled('plannerRequestBox') && !aiBudgetSpent(req)) {
       const pool = ranked.slice(0, REQUEST_AI_POOL);
       const library = pool
         .map(
@@ -875,14 +939,15 @@ kitchenRouter.put(
     const staples = kitchen.update((d) => {
       d.staples = (b.staples as Partial<StaplesItem>[])
         .filter((s) => s && typeof s.name === 'string' && s.name.trim())
+        .slice(0, MAX_LIST)
         .map((s) => ({
-          id: typeof s.id === 'string' && s.id ? s.id : kitchen.newId('staple'),
-          ...(typeof s.productId === 'string' ? { productId: s.productId } : {}),
+          id: typeof s.id === 'string' && s.id ? s.id.slice(0, 80) : kitchen.newId('staple'),
+          ...(productIdOf(s.productId) ? { productId: s.productId } : {}),
           name: String(s.name).trim().slice(0, 80),
           defaultQty: typeof s.defaultQty === 'number' && s.defaultQty > 0 ? Math.min(99, Math.round(s.defaultQty)) : 1,
           cadence: s.cadence === 'biweekly' || s.cadence === 'monthly' ? s.cadence : 'weekly',
           lastOrderedAt: typeof s.lastOrderedAt === 'string' ? s.lastOrderedAt : null,
-          priceEur: typeof s.priceEur === 'number' ? s.priceEur : null,
+          priceEur: typeof s.priceEur === 'number' && s.priceEur >= 0 ? s.priceEur : null,
         }));
       return d.staples;
     });
@@ -942,24 +1007,26 @@ kitchenRouter.put(
     const current = d.orderDraft;
     if (Array.isArray(b.lines)) {
       const incoming = b.lines as Partial<OrderLine>[];
+      const stored = current.lines;
       current.lines = incoming
         .filter((l) => l && typeof l === 'object' && typeof l.label === 'string')
+        .slice(0, MAX_LIST)
         .map((l) => ({
           id: typeof l.id === 'string' && l.id ? l.id : kitchen.newId('line'),
           source:
             l.source === 'staple' || l.source === 'manual' || l.source === 'tablet' || l.source === 'regular' ? l.source : 'recipe',
           ...(Array.isArray(l.recipeIds) ? { recipeIds: l.recipeIds.filter((x): x is string => typeof x === 'string') } : {}),
-          productId: typeof l.productId === 'string' ? l.productId : null,
-          ingredientKey: typeof l.ingredientKey === 'string' ? l.ingredientKey : '',
+          productId: productIdOf(l.productId),
+          ingredientKey: typeof l.ingredientKey === 'string' ? l.ingredientKey.slice(0, 200) : '',
           label: String(l.label).slice(0, 120),
-          qty: typeof l.qty === 'number' && Number.isFinite(l.qty) ? Math.max(0, l.qty) : 1,
-          unit: typeof l.unit === 'string' ? l.unit : 'count',
+          qty: typeof l.qty === 'number' && Number.isFinite(l.qty) ? Math.min(100_000, Math.max(0, l.qty)) : 1,
+          unit: typeof l.unit === 'string' ? l.unit.slice(0, 30) : 'count',
           checked: l.checked !== false,
           ...(l.pantry ? { pantry: true } : {}),
           ...(l.incomparable ? { incomparable: true } : {}),
-          // Client-carried price survives only for unmapped lines (mapped ones are
-          // recomputed server-side in enrichLines below).
-          ...(typeof l.priceEur === 'number' ? { priceEur: l.priceEur } : {}),
+          // Prices are the server's: the last looked-up unit price is carried over from the stored
+          // draft (enrichLines refreshes it); a price in the request is ignored.
+          ...storedUnitEur(stored, productIdOf(l.productId)),
         }));
     }
     if (b.status === 'draft' || b.status === 'submitted') current.status = b.status;
@@ -1052,7 +1119,8 @@ kitchenRouter.post(
         unit: 'count',
         checked: due,
         ...(due ? {} : { pantry: true }),
-        priceEur: s.priceEur != null ? Math.round(s.priceEur * s.defaultQty * 100) / 100 : null,
+        // The staple's own price is a display value from the client; the order uses looked-up prices.
+        ...storedUnitEur(d.orderDraft.lines, s.productId),
       });
     }
 
@@ -1171,6 +1239,9 @@ kitchenRouter.post(
     const key = String(b.ingredientKey ?? '').trim();
     const productId = String(b.productId ?? '').trim();
     if (!key || !productId) throw badInput('ingredientKey and productId required');
+    if (key.length > 200 || isUnsafeKey(key) || !productIdOf(productId)) {
+      throw badInput('unknown product');
+    }
     const product = await mercadona.getProduct(productId);
     const entry: ProductMapEntry = {
       productId,
@@ -1248,6 +1319,11 @@ kitchenRouter.post(
 
 // ---- Cart fill (P2, docs/41 §2 — THE headline; never touches checkout) --------------------------
 
+/** Real fills of the last hour: a fill ADDS to the cart, so the cap covers them together. */
+const FILL_WINDOW_MS = 60 * 60_000;
+let recentFills: { at: number; eur: number }[] = [];
+let filling = false;
+
 kitchenRouter.post(
   '/order/fill-cart',
   blockKiosk,
@@ -1311,12 +1387,16 @@ kitchenRouter.post(
     // unavailable/obsolete items: buildCartPlan already SKIPPED them out of the payload
     // (skipped, reason 'unpriced'), so they can't hold up the fill — they come back in
     // the response for the user to resolve. The cap still judges the priced total.
+    recentFills = recentFills.filter((f) => Date.now() - f.at < FILL_WINDOW_MS);
     try {
-      assertRealFillAllowed(plan, cfg.spendCapEur);
+      assertRealFillAllowed(plan, cfg.spendCapEur, recentFills.reduce((sum, f) => sum + f.eur, 0));
     } catch (e) {
-      if (e instanceof SpendCapError) throw badInput(e.message); // belt+braces — already refused above
+      if (e instanceof SpendCapError) throw badInput(e.message);
       throw e;
     }
+    if (filling) throw badInput('a cart fill is already running');
+    filling = true;
+    try {
 
     // The cart must land on the store we priced against (docs/41 §2).
     const wh = await mercadonaAuth.checkWarehouseMatch(cfg.warehouse);
@@ -1327,6 +1407,8 @@ kitchenRouter.post(
       );
     }
 
+    // Counted before sending: a request that fails halfway may still have reached the cart.
+    recentFills.push({ at: Date.now(), eur: plan.totalEur });
     const result = await mercadonaAuth.fillCart(payload.lines);
     const now = ts();
     kitchen.update((k) => {
@@ -1358,6 +1440,9 @@ kitchenRouter.post(
       capEur: cfg.spendCapEur,
       cartUrl: 'https://tienda.mercadona.es',
     };
+    } finally {
+      filling = false;
+    }
   }),
 );
 

@@ -3,7 +3,7 @@
 //
 // Security posture:
 //  - No user enumeration: /login → generic 401; /request-reset → always 200.
-//  - Per-email lockout: 5 fails → 15 min lock.
+//  - Lockout per account and address: 5 fails → 15 min lock; attempts are also bounded per IP and per account.
 //  - bcrypt(12) password hashes; sha256-only token storage.
 //  - 2FA via OTP (whatsapp|email), 6-digit, 10-min, 5 attempts.
 
@@ -13,16 +13,26 @@ import * as store from '../store';
 import { config } from '../config';
 import {
   rateLimited,
+  resetLimit,
+  LOGIN_MAX_PER_EMAIL,
+  LOGIN_MAX_PER_IP,
+  OTP_MAX_PER_USER,
   OTP_SEND_MAX,
   OTP_SEND_WINDOW_MS,
   RESET_MAX_PER_EMAIL,
   RESET_MAX_PER_IP,
   RESET_WINDOW_MS,
+  SIGNIN_WINDOW_MS,
 } from '../auth/ratelimit';
+import { deliverOtp, deliverResetLink } from '../auth/deliver';
+import { endPending, isPending, PENDING_TTL_MS, startPending } from '../auth/pending';
+import { limitAddress } from '../security/http';
 import { clientIp, requireAdmin, requireAuth, userAgent } from '../auth/middleware';
 import {
   clearSessionCookie,
+  PENDING,
   readCookie,
+  setPendingCookie,
   setSessionCookie,
   setTrustedDeviceCookie,
   SID,
@@ -71,24 +81,22 @@ export const authRouter = Router();
 const RESET_BASE = 'https://home.hirobo.nl/reset';
 const SETUP_BASE = 'https://home.hirobo.nl/setup';
 
+/** Text from a request body; anything else counts as empty. */
+const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+
 function ctx(req: Request) {
   return { ua: userAgent(req), ip: clientIp(req) };
 }
 
-/** Deliver an OTP / link over the user's 2FA channel (whatsapp or email). */
-async function deliverOtp(user: AuthUser, code: string): Promise<void> {
-  const text = `Your Power login code is ${code}. It expires in 10 minutes.`;
-  if (user.twoFactor.channel === 'email') {
-    await notify.sendEmail(user.email, 'Power login code', text);
-    return;
-  }
-  // WhatsApp channel: try WhatsApp, but ALWAYS fall back to email if it isn't
-  // configured or the send fails — a misconfigured provider must never lock a
-  // user out of their own account.
-  const res = await notify.sendWhatsApp(store.get().channels.whatsapp.number, text);
-  if (!res.sent) {
-    await notify.sendEmail(user.email, 'Power login code', text);
-  }
+/** Audit line for the service log. Account ids only: no addresses, codes or tokens. */
+function audit(event: string, req: Request, userId?: string): void {
+  console.log(`[auth] ${event} user=${userId ?? '-'} ip=${clientIp(req) || '-'}`);
+}
+
+/** Start a fresh session for this browser and drop the one it replaces. */
+function signIn(req: Request, res: Response, userId: string): void {
+  revokeSessionByToken(readCookie(req, SID));
+  setSessionCookie(res, createSession(userId, ctx(req)));
 }
 
 // ---- POST /login --------------------------------------------------------
@@ -96,24 +104,43 @@ async function deliverOtp(user: AuthUser, code: string): Promise<void> {
 authRouter.post('/login', async (req: Request, res: Response) => {
   const body = (req.body ?? {}) as { email?: unknown; password?: unknown };
   const email = normalizeEmail(body.email);
-  const password = String(body.password ?? '');
+  const password = str(body.password);
 
   // Lockout is checked first; response is the same generic 401 to avoid
   // distinguishing locked vs. wrong-password (no enumeration / oracle).
-  if (!email || isLockedOut(email)) {
+  const ip = clientIp(req);
+  const net = limitAddress(ip);
+  if (!email || isLockedOut(email, net)) {
     res.status(401).json({ error: 'Invalid email or password' });
     return;
   }
 
+  // Counted before the (slow) password check, so a burst of parallel guesses is bounded too.
+  const ipKey = `login:ip:${net}`;
+  const emailKey = `login:email:${email}`;
   const user = findUserByEmail(email);
-  const ok = user ? await verifyPassword(password, user.passwordHash) : false;
-  if (!user || !ok) {
-    if (user) recordFailedLogin(email); // only count attempts on real accounts
+  const knownAddress = !!user && store.get().auth.sessions.some((x) => x.userId === user.id && x.ip === ip);
+  if (
+    rateLimited(ipKey, LOGIN_MAX_PER_IP, SIGNIN_WINDOW_MS) ||
+    (!knownAddress && rateLimited(emailKey, LOGIN_MAX_PER_EMAIL, SIGNIN_WINDOW_MS))
+  ) {
+    audit('sign-in throttled', req);
     res.status(401).json({ error: 'Invalid email or password' });
     return;
   }
 
-  clearLoginAttempts(email);
+  // Always one bcrypt compare, so an unknown address answers as slowly as a known one.
+  const ok = await verifyPassword(password, user?.passwordHash ?? null);
+  if (!user || !ok) {
+    if (user) recordFailedLogin(email, net); // only count attempts on real accounts
+    audit('sign-in failed', req, user?.id);
+    res.status(401).json({ error: 'Invalid email or password' });
+    return;
+  }
+
+  clearLoginAttempts(email, net);
+  resetLimit(ipKey);
+  resetLimit(emailKey);
 
   // 2FA: require an OTP unless this device is already trusted.
   const trusted = hasValidTrustedDevice(user.id, readCookie(req, TDID));
@@ -126,12 +153,13 @@ authRouter.post('/login', async (req: Request, res: Response) => {
       if (config.auth.debugSecrets) console.log(`[auth] login OTP for ${user.email}: ${code}`);
       await deliverOtp(user, code);
     }
+    setPendingCookie(res, startPending(user.id), PENDING_TTL_MS);
     res.json({ step: 'otp', channel: user.twoFactor.channel });
     return;
   }
 
-  const token = createSession(user.id, ctx(req));
-  setSessionCookie(res, token);
+  signIn(req, res, user.id);
+  audit('signed in', req, user.id);
   res.json({ user: publicUser(user) });
 });
 
@@ -144,21 +172,27 @@ authRouter.post('/verify-otp', async (req: Request, res: Response) => {
     trustDevice?: unknown;
   };
   const email = normalizeEmail(body.email);
-  const code = String(body.code ?? '');
+  const code = str(body.code);
   const user = email ? findUserByEmail(email) : undefined;
-  if (!user) {
+  const pending = readCookie(req, PENDING);
+  if (!user || !isPending(pending, user.id)) {
     res.status(401).json({ error: 'Invalid or expired code' });
     return;
   }
 
-  const result = verifyOtp(user.id, 'login', code);
+  const limitKey = `otp-verify:${user.id}`;
+  const result = rateLimited(limitKey, OTP_MAX_PER_USER, SIGNIN_WINDOW_MS) ? 'limited' : verifyOtp(user.id, 'login', code);
   if (result !== 'ok') {
+    audit(`sign-in code ${result}`, req, user.id);
     res.status(401).json({ error: 'Invalid or expired code' });
     return;
   }
 
-  const token = createSession(user.id, ctx(req));
-  setSessionCookie(res, token);
+  resetLimit(limitKey);
+  endPending(pending);
+  setPendingCookie(res, '', 0);
+  signIn(req, res, user.id);
+  audit('signed in with code', req, user.id);
 
   if (body.trustDevice === true) {
     const tdToken = createTrustedDevice(user.id, userAgent(req));
@@ -202,20 +236,16 @@ authRouter.post('/request-reset', async (req: Request, res: Response) => {
   // when limited we simply skip the token mint + send.
   const limited =
     !email ||
-    rateLimited(`reset:email:${email}`, RESET_MAX_PER_EMAIL, RESET_WINDOW_MS) ||
-    rateLimited(`reset:ip:${clientIp(req)}`, RESET_MAX_PER_IP, RESET_WINDOW_MS);
-  if (user && !limited) {
+    rateLimited(`reset:ip:${limitAddress(clientIp(req))}`, RESET_MAX_PER_IP, RESET_WINDOW_MS) ||
+    rateLimited(`reset:email:${email}`, RESET_MAX_PER_EMAIL, RESET_WINDOW_MS);
+  // The wall-tablet account never signs in with a password, so it has nothing to reset.
+  if (user && user.role !== 'kiosk' && !limited) {
+    audit('password reset requested', req, user.id);
     const token = createResetToken(user.id);
     const link = `${RESET_BASE}?token=${token}`;
     if (config.auth.debugSecrets) console.log(`[auth] password reset link for ${user.email}: ${link}`);
-    const text = `Reset your Power password: ${link} (expires in 1 hour).`;
-    // The reset LINK always goes to the user's email (Resend — the reliable,
-    // always-known channel); WhatsApp is fired best-effort in addition so it
-    // also arrives once a provider key is set up. Both helpers swallow errors.
-    await Promise.all([
-      notify.sendEmail(user.email, 'Power password reset', text),
-      notify.sendWhatsApp(store.get().channels.whatsapp.number, text),
-    ]);
+    // Not awaited: waiting for the send would make known addresses answer slower than unknown ones.
+    void deliverResetLink(user, link).catch((e) => console.error('[auth] reset delivery failed:', (e as Error).message));
   }
   // Same response whether or not the email exists / was throttled.
   res.json({ ok: true });
@@ -225,7 +255,7 @@ authRouter.post('/request-reset', async (req: Request, res: Response) => {
 
 authRouter.post('/reset', async (req: Request, res: Response) => {
   const body = (req.body ?? {}) as { token?: unknown; password?: unknown };
-  const token = String(body.token ?? '');
+  const token = str(body.token);
   let password: string;
   try {
     password = assertStrongPassword(body.password);
@@ -247,6 +277,7 @@ authRouter.post('/reset', async (req: Request, res: Response) => {
   revokeUserOtps(user.id);
   revokeUserResetTokens(user.id);
   clearLoginAttempts(user.email);
+  audit('password reset', req, user.id);
 
   res.json({ ok: true });
 });
@@ -255,7 +286,7 @@ authRouter.post('/reset', async (req: Request, res: Response) => {
 
 authRouter.post('/setup', async (req: Request, res: Response) => {
   const body = (req.body ?? {}) as { token?: unknown; password?: unknown; name?: unknown };
-  const token = String(body.token ?? '');
+  const token = str(body.token);
   let password: string;
   try {
     password = assertStrongPassword(body.password);
@@ -272,7 +303,7 @@ authRouter.post('/setup', async (req: Request, res: Response) => {
 
   const hash = await hashPassword(password);
   setPasswordHash(user.id, hash);
-  const name = String(body.name ?? '').trim();
+  const name = str(body.name).trim();
   if (name) {
     store.update((s) => {
       const u = s.auth.users.find((x) => x.id === user.id);
@@ -281,8 +312,8 @@ authRouter.post('/setup', async (req: Request, res: Response) => {
   }
 
   const fresh = findUserById(user.id) as AuthUser;
-  const sessionToken = createSession(fresh.id, ctx(req));
-  setSessionCookie(res, sessionToken);
+  signIn(req, res, fresh.id);
+  audit('account set up', req, fresh.id);
   res.json({ user: publicUser(fresh) });
 });
 
@@ -306,6 +337,7 @@ authRouter.post('/2fa', requireAuth, (req: Request, res: Response) => {
     const u = s.auth.users.find((x) => x.id === user.id);
     if (u) u.twoFactor = { enabled, channel };
   });
+  audit(`two-step sign-in ${enabled ? 'on' : 'off'}`, req, user.id);
   res.json({ twoFactor: { enabled, channel } });
 });
 
@@ -370,11 +402,12 @@ authRouter.post('/users', requireAdmin, (req: Request, res: Response) => {
   const body = (req.body ?? {}) as { email?: unknown; name?: unknown; role?: unknown };
   try {
     const user = createUser({
-      email: String(body.email ?? ''),
-      name: String(body.name ?? ''),
+      email: str(body.email),
+      name: str(body.name),
       role: body.role === 'admin' ? 'admin' : 'user',
     });
     const token = createSetupToken(user);
+    audit(`account created (${user.role}) by ${req.user?.id}`, req, user.id);
     res.json({
       user: publicUser(user),
       setupToken: token,
@@ -398,8 +431,8 @@ authRouter.post('/users', requireAdmin, (req: Request, res: Response) => {
 // Admin-gated at its mount in index.ts.
 export function provisionKiosk(req: Request, res: Response): void {
   const user = ensureKioskUser();
-  const token = createSession(user.id, ctx(req));
-  setSessionCookie(res, token);
+  signIn(req, res, user.id);
+  audit(`wall tablet provisioned by ${req.user?.id}`, req, user.id);
   res.json({
     ts: new Date().toISOString(),
     ok: true,
@@ -419,6 +452,7 @@ authRouter.delete('/users/:id', requireAdmin, (req: Request, res: Response) => {
     res.status(404).json({ error: 'not found' });
     return;
   }
+  audit(`account deleted by ${self.id}`, req, id);
   res.json({ ok: true });
 });
 
@@ -441,6 +475,7 @@ authRouter.patch('/users/:id/role', requireAdmin, (req: Request, res: Response) 
     res.status(404).json({ error: 'not found' });
     return;
   }
+  audit(`role set to ${updated.role} by ${self.id}`, req, id);
   res.json({ user: publicUser(updated) });
 });
 

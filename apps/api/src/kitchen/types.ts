@@ -168,6 +168,8 @@ export interface OrderLine {
   /** True when priceEur is a PRESERVED last-known estimate (live re-check unavailable),
    *  not a live-confirmed price. The spend cap still judges the real total off it. */
   priceEst?: boolean;
+  /** Last unit price the SERVER looked up for productId; never taken from a request. */
+  unitEur?: number;
   /** Pantry staple heuristics pre-uncheck these. */
   pantry?: boolean;
   /** Mixed units were aggregated across recipes — the qty needs a human look (P2). */

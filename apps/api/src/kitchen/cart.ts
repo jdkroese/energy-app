@@ -32,6 +32,17 @@ export interface CartPlan {
   estimatedCount: number;
 }
 
+/** Last unit price the server looked up for this product, from the lines of a stored draft. */
+export function storedUnitEur(lines: OrderLine[], productId: string | null | undefined): { unitEur?: number } {
+  if (!productId) return {};
+  for (const l of lines) {
+    if (l.productId !== productId) continue;
+    const unit = l.unitEur ?? (l.priceEur != null ? l.priceEur / lineQuantity(l) : 0);
+    if (unit > 0) return { unitEur: unit };
+  }
+  return {};
+}
+
 /** How many units of the mapped product one line needs. */
 export function lineQuantity(line: OrderLine): number {
   if (line.packsNeeded != null && line.packsNeeded > 0) return line.packsNeeded;
@@ -58,7 +69,7 @@ export function buildCartPlan(lines: OrderLine[]): CartPlan {
     }
     // Mapped but no price at all = genuinely unavailable/obsolete (no catalog price).
     // Skip it (never goes to the wire payload), report it, and let the user resolve it.
-    if (line.priceEur == null) {
+    if (line.priceEur == null || !(line.priceEur > 0)) {
       unpricedCount++;
       skipped.push({ label: line.label, reason: 'unpriced' });
       continue;
@@ -101,9 +112,13 @@ export class SpendCapError extends Error {
   }
 }
 
-/** Server-side spend cap (docs/41 §2): refuse any fill whose known total exceeds the cap. */
-export function assertUnderSpendCap(plan: CartPlan, capEur: number): void {
-  if (plan.totalEur > capEur) throw new SpendCapError(plan.totalEur, capEur);
+/**
+ * Server-side spend cap (docs/41 §2): refuse any fill whose known total exceeds the cap.
+ * `alreadyEur` = what recent fills put in the same cart (a fill adds to the cart).
+ */
+export function assertUnderSpendCap(plan: CartPlan, capEur: number, alreadyEur = 0): void {
+  const totalEur = Math.round((plan.totalEur + alreadyEur) * 100) / 100;
+  if (totalEur > capEur) throw new SpendCapError(totalEur, capEur);
 }
 
 /**
@@ -119,6 +134,6 @@ export function assertUnderSpendCap(plan: CartPlan, capEur: number): void {
  * response for the UI to list; the user resolves them (swap/remove) in Groceries. The cap
  * still judges the REAL, priced total that actually ships.
  */
-export function assertRealFillAllowed(plan: CartPlan, capEur: number): void {
-  assertUnderSpendCap(plan, capEur);
+export function assertRealFillAllowed(plan: CartPlan, capEur: number, alreadyEur = 0): void {
+  assertUnderSpendCap(plan, capEur, alreadyEur);
 }

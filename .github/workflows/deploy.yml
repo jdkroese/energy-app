@@ -19,16 +19,21 @@ on:
 # runners can't reach it. Instead a self-hosted runner ON the mini (label "mini")
 # dials out to GitHub, builds locally (the M4 has plenty of RAM, unlike the old
 # 1 GB VPS), and deploys into the launchd-served site dirs.
+permissions:
+  contents: read
+
 jobs:
   deploy:
     runs-on: [self-hosted, mini]
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           # MUST match the mini's runtime node major (currently 26). better-sqlite3 is a
           # native module locked to node's ABI (NODE_MODULE_VERSION): a binary built here

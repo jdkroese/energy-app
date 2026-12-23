@@ -1,50 +1,60 @@
 name: Ops - Account Recovery
 
-# Manually-triggered recovery. Runs ON the mini (self-hosted runner) and mints a
-# fresh password-reset link by reading it from the energy-api log — this works
-# even when email/WhatsApp delivery isn't configured. The link appears in this
-# run's logs (single-use, ~1h expiry).
+# Manually-triggered recovery. Runs ON the mini (self-hosted runner), asks the API for a fresh
+# password-reset link for one account and stores the outcome in a private file ON the mini.
+# This repository is public and so are its run logs: never print an address, link or token here.
+#
+# The link goes to the account's email. The file also holds it when the API runs with
+# AUTH_DEBUG_SECRETS=1 (break-glass, see apps/api/src/config.ts).
+# Read the file on the mini:  cat ~/energy-ops/recovery.txt
 on:
   workflow_dispatch:
     inputs:
-      email:
-        description: "Account email to mint a reset link for"
+      account:
+        description: "Which account: its position in the user list (1 = the first, the owner)"
         required: true
-        default: "j.kroese@levante.nl"
+        default: "1"
+
+permissions: {}
 
 jobs:
   recover:
     runs-on: [self-hosted, mini]
     timeout-minutes: 6
     steps:
-      - name: Mint reset link + diagnose
+      - name: Request a reset link
         env:
-          ACCT_EMAIL: ${{ github.event.inputs.email }}
+          ACCOUNT: ${{ github.event.inputs.account }}
         run: |
-          set -uo pipefail
-          STATE=/Users/joris/sites/energy/.data/state.json
+          set +e -uo pipefail
+          umask 077
+          OUT="$HOME/energy-ops"; mkdir -p "$OUT"
+          export STATE=/Users/joris/sites/energy/.data/state.json
           LOG=/Users/joris/sites/energy/api.log
+          FILE="$OUT/recovery.txt"
 
-          echo "=== user record ==="
           node -e '
             const fs = require("fs");
-            const e = (process.env.ACCT_EMAIL || "").toLowerCase();
-            const d = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-            const users = (d.auth && d.auth.users) || [];
-            const u = users.find(x => ((x.email || "").toLowerCase()) === e);
-            const locked = ((d.auth && d.auth.loginAttempts) || {})[e] || "none";
-            console.log(u
-              ? JSON.stringify({ email: u.email, hasPassword: !!u.passwordHash, twoFactor: !!(u.twoFactor || u.totpEnabled), locked }, null, 2)
-              : "(user not found)");
-          ' "$STATE" || echo "(state read failed)"
+            const auth = JSON.parse(fs.readFileSync(process.env.STATE, "utf8")).auth || {};
+            const u = (auth.users || []).filter((x) => x.role !== "kiosk")[Number(process.env.ACCOUNT) - 1];
+            if (!u) { console.error("no such account"); process.exit(1); }
+            const locked = Object.entries(auth.loginAttempts || {}).filter(([k, v]) => k.startsWith(u.email + "|") && v.lockedUntil > Date.now()).length;
+            fs.writeFileSync(process.argv[1], JSON.stringify({ email: u.email, hasPassword: !!u.passwordHash, twoFactor: u.twoFactor, locked }, null, 2) + "\n");
+            fs.writeFileSync(process.argv[2], JSON.stringify({ email: u.email }));
+          ' "$FILE" "$OUT/request.json" 2>/dev/null || { echo "::error::account not found or state not readable"; exit 1; }
 
-          echo "=== trigger request-reset (localhost) ==="
-          curl -fsS -X POST http://127.0.0.1:3002/api/auth/request-reset \
-            -H 'content-type: application/json' -d "{\"email\":\"$ACCT_EMAIL\"}" \
-            && echo " -> request-reset 200" || echo " -> request-reset FAILED"
+          BEFORE="$(grep -c "password reset link" "$LOG" 2>/dev/null || true)"
+          curl -fsS -o /dev/null -X POST http://127.0.0.1:3002/api/auth/request-reset \
+            -H 'content-type: application/json' --data-binary "@$OUT/request.json"
+          RC=$?
+          rm -f "$OUT/request.json"
+          [ $RC -eq 0 ] || { echo "::error::the API did not accept the request"; exit 1; }
           sleep 3
 
-          echo "=== RESET LINK (from api.log) ==="
-          grep -iE "password reset link" "$LOG" | tail -1 \
-            || echo "(no reset link logged — email may not match a user)"
-          echo "NOTE: if the logged link host is localhost, use https://energy.hirobo.nl instead."
+          AFTER="$(grep -c "password reset link" "$LOG" 2>/dev/null || true)"
+          if [ "${AFTER:-0}" -gt "${BEFORE:-0}" ]; then
+            grep "password reset link" "$LOG" | tail -1 >> "$FILE"
+            echo "Reset link stored on the mini: ~/energy-ops/recovery.txt"
+          else
+            echo "Request accepted; the link was sent by email only (details: ~/energy-ops/recovery.txt on the mini)."
+          fi

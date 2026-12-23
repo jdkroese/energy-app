@@ -34,11 +34,11 @@ function tokens(s: string): string[] {
  * "chicken thighs" hits "Chicken thighs, boneless"; "beef" does NOT hit "chicken".
  */
 export function termMatchesIngredient(term: string, ing: Pick<RecipeIngredient, 'name' | 'es'>): boolean {
-  const t = tokens(term);
-  if (!t.length) return false;
-  const bag = new Set([...tokens(ing.name), ...tokens(ing.es)]);
-  return t.every((w) => bag.has(w));
+  return bagMatches(tokens(term), ingredientBag(ing));
 }
+
+const ingredientBag = (ing: Pick<RecipeIngredient, 'name' | 'es'>): Set<string> => new Set([...tokens(ing.name), ...tokens(ing.es)]);
+const bagMatches = (term: string[], bag: Set<string>): boolean => term.length > 0 && term.every((w) => bag.has(w));
 
 export interface CoverageResult {
   recipeId: string;
@@ -59,7 +59,7 @@ export interface CoverageResult {
  * fewer missing first, id as the final tie-break.
  */
 export function rankRecipesByCoverage(recipes: RecipeSlim[], onHand: string[], limit = 8): CoverageResult[] {
-  const terms = onHand.map((s) => s.trim()).filter(Boolean);
+  const terms = onHand.map(tokens).filter((t) => t.length);
   if (!terms.length) return [];
   const scored: CoverageResult[] = [];
   for (const r of recipes) {
@@ -68,7 +68,8 @@ export function rankRecipesByCoverage(recipes: RecipeSlim[], onHand: string[], l
     let matchedFresh = 0;
     const missing: string[] = [];
     for (const ing of r.ingredients) {
-      const matched = terms.some((t) => termMatchesIngredient(t, ing));
+      const bag = ingredientBag(ing);
+      const matched = terms.some((t) => bagMatches(t, bag));
       if (matched && !ing.pantryStaple) matchedFresh++;
       if (matched || ing.pantryStaple) have++;
       else missing.push(ing.name);
