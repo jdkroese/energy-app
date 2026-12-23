@@ -95,14 +95,24 @@ function textMatchesAny(haystack: string[], needles: string[]): boolean {
   });
 }
 
-/** All names of a recipe as one lower-case text, kept per ingredient list: the planner asks often. */
-const namesCache = new WeakMap<object, { title: string; names: string[] }>();
+/** Text facts of a recipe, worked out once per ingredient list: the planner asks for them again and again. */
+const factCache = new WeakMap<object, Map<string, unknown>>();
+function fact<T>(ingredients: Recipe['ingredients'], key: string, compute: () => T): T {
+  let facts = factCache.get(ingredients);
+  if (!facts) factCache.set(ingredients, (facts = new Map()));
+  if (facts.has(key)) return facts.get(key) as T;
+  if (facts.size >= 50) facts.clear();
+  const value = compute();
+  facts.set(key, value);
+  return value;
+}
+
+/** Names plus title as one text (matching is by substring, never across a line break). */
 function ingredientNames(r: Pick<Recipe, 'title' | 'ingredients'>): string[] {
-  const hit = namesCache.get(r.ingredients);
-  if (hit && hit.title === r.title) return hit.names;
-  const names = [r.ingredients.flatMap((i) => [i.name, i.es]).concat(r.title).join('\n').toLowerCase()];
-  namesCache.set(r.ingredients, { title: r.title, names });
-  return names;
+  return fact(r.ingredients, `names:${r.title}`, () => [r.ingredients.flatMap((i) => [i.name, i.es]).concat(r.title).join('\n').toLowerCase()]);
+}
+function namesMatch(r: Pick<Recipe, 'title' | 'ingredients'>, needles: string[]): boolean {
+  return fact(r.ingredients, `match:${r.title}:${needles.join('|')}`, () => textMatchesAny(ingredientNames(r), needles));
 }
 
 // ---- Diet restrictions (hard filter, like allergies) -----------------------------
@@ -205,20 +215,18 @@ const PRODUCE_KEYWORDS = [
 
 /** True when the recipe names any fish/seafood ingredient (title or ingredients). */
 export function isFishRecipe(r: Pick<Recipe, 'title' | 'ingredients'>): boolean {
-  return textMatchesAny(ingredientNames(r), FISH_KEYWORDS);
+  return namesMatch(r, FISH_KEYWORDS);
 }
 
 /** True when the recipe has NO meat and NO fish/seafood ingredient. */
 export function isVeggieRecipe(r: Pick<Recipe, 'title' | 'ingredients'>): boolean {
-  const names = ingredientNames(r);
-  return !textMatchesAny(names, MEAT_KEYWORDS) && !textMatchesAny(names, FISH_KEYWORDS);
+  return !namesMatch(r, MEAT_KEYWORDS) && !namesMatch(r, FISH_KEYWORDS);
 }
 
 /** 0..1 — share of a recipe's ingredients that are produce (vegetables/legumes/fruit). */
 export function vegRichness(r: Pick<Recipe, 'ingredients'>): number {
   if (!r.ingredients.length) return 0;
-  const matches = r.ingredients.filter((i) => textMatchesAny([i.name, i.es], PRODUCE_KEYWORDS)).length;
-  return matches / r.ingredients.length;
+  return fact(r.ingredients, 'produce', () => r.ingredients.filter((i) => textMatchesAny([i.name, i.es], PRODUCE_KEYWORDS)).length / r.ingredients.length);
 }
 
 // ---- Seasonal/local produce (docs/46 §1b) — Costa Blanca (Jávea) month → ES+EN names ----
@@ -243,12 +251,10 @@ function seasonalMatchCount(r: Pick<Recipe, 'ingredients'>, dateStr: string): nu
   const month = Number(dateStr.slice(5, 7));
   const inSeason = IN_SEASON_BY_MONTH[month] ?? [];
   if (!inSeason.length) return 0;
-  const names = r.ingredients.flatMap((i) => [i.name, i.es]);
-  let matched = 0;
-  for (const term of inSeason) {
-    if (textMatchesAny(names, [term])) matched++;
-  }
-  return matched;
+  return fact(r.ingredients, `season:${month}`, () => {
+    const names = [r.ingredients.flatMap((i) => [i.name, i.es]).join('\n')];
+    return inSeason.filter((term) => textMatchesAny(names, [term])).length;
+  });
 }
 
 function stripDiacritics(s: string): string {
@@ -258,14 +264,11 @@ function stripDiacritics(s: string): string {
 /** +8 per distinct boosted ingredient present (name/es, substring, diacritic/case-insensitive), cap +20. */
 function boostBonus(r: Pick<Recipe, 'ingredients'>, boosts: string[]): number {
   if (!boosts?.length) return 0;
-  const names = r.ingredients.flatMap((i) => [i.name, i.es]).map((n) => stripDiacritics(n.toLowerCase()));
-  let matched = 0;
-  for (const b of boosts) {
-    const needle = stripDiacritics(b.trim().toLowerCase());
-    if (!needle) continue;
-    if (names.some((n) => n.includes(needle))) matched++;
-  }
-  return Math.min(20, matched * 8);
+  return fact(r.ingredients, `boost:${boosts.join('|')}`, () => {
+    const names = stripDiacritics(r.ingredients.flatMap((i) => [i.name, i.es]).join('\n').toLowerCase());
+    const needles = boosts.map((b) => stripDiacritics(b.trim().toLowerCase())).filter(Boolean);
+    return Math.min(20, needles.filter((n) => names.includes(n)).length * 8);
+  });
 }
 
 // ---- Per-recipe dietary-guardrail biases (docs/46 §1b) ----------------------------------
@@ -358,11 +361,10 @@ export function weeklyMixCounts(plan: MealPlan, recipes: RecipeSlim[]): { fish: 
 export function isEligible(r: RecipeSlim, ctx: ScoreContext): boolean {
   if (ctx.usedThisWeek.has(r.id)) return false;
   const h = ctx.household;
-  const names = ingredientNames(r);
-  if (h.allergies.length && textMatchesAny(names, h.allergies)) return false;
+  if (h.allergies.length && namesMatch(r, h.allergies)) return false;
   for (const restriction of h.dietRestrictions ?? []) {
     const keywords = dietKeywords(restriction);
-    if (textMatchesAny(names, keywords)) return false;
+    if (namesMatch(r, keywords)) return false;
   }
   return true;
 }
@@ -407,8 +409,8 @@ export function scoreRecipe(r: RecipeSlim, ctx: ScoreContext): number {
   if (h.goals.mode === 'high-protein' && r.nutrition) score += Math.min(15, r.nutrition.proteinG * 0.3);
 
   // Loves / dislikes (soft).
-  if (h.loves.length && textMatchesAny(ingredientNames(r), h.loves)) score += 14;
-  if (h.dislikes.length && textMatchesAny(ingredientNames(r), h.dislikes)) score -= 30;
+  if (h.loves.length && namesMatch(r, h.loves)) score += 14;
+  if (h.dislikes.length && namesMatch(r, h.dislikes)) score -= 30;
 
   // Season tags: in-season boost, out-of-season penalty; untagged is neutral. seasonalLocal
   // strengthens the match bonus (docs/46 §1b) — the household actively wants this signal.

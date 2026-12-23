@@ -220,8 +220,8 @@ export function setIrrigationSettings(
     const existing = s.deviceSettings[id] ?? {};
     const merged = {
       ...existing,
-      roomId: patch.roomId !== undefined ? patch.roomId : existing.roomId,
-      name: patch.name !== undefined ? patch.name : existing.name,
+      roomId: patch.roomId === null || typeof patch.roomId === 'string' ? patch.roomId : existing.roomId,
+      name: typeof patch.name === 'string' ? patch.name : existing.name,
     };
     s.deviceSettings[id] = merged;
     return merged;

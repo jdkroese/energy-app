@@ -272,3 +272,12 @@ test('AI routes are limited per person', async () => {
   assert.equal(last, 429);
   assert.notEqual(await status('admin', 'POST', '/api/kitchen/recipes/generate', {}), 429);
 });
+
+test('wrong types in admin settings are dropped and odd recipe numbers corrected', async () => {
+  const { settings } = await body(await s.call('admin', 'PUT', '/api/devices/dev1/settings', { room: { a: 1 }, comfortCeilingC: 'x', comfortFloorC: 18, roomId: null }));
+  assert.equal(settings.room, undefined);
+  assert.equal(settings.comfortCeilingC, undefined);
+  assert.equal(settings.comfortFloorC, 18);
+  const made = await body(await s.call('user', 'POST', '/api/kitchen/recipes', { title: 'half', servingsBase: 0.3 }));
+  assert.equal(made.recipe.servingsBase, 1);
+});

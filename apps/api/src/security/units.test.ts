@@ -7,7 +7,8 @@ import type { AddressInfo } from 'node:net';
 import type { Request } from 'express';
 import { clientIp, jsonReviver, limitAddress, safeMessage } from './http';
 import { opensEntry } from '../connectors/tuya-inference';
-import { forbiddenKeywords } from '../kitchen/engine';
+import { emptyPlan, forbiddenKeywords, suggestWeek } from '../kitchen/engine';
+import { applySuggestion } from '../kitchen/suggestions';
 import { rankRecipesByCoverage } from '../kitchen/whatcanimake';
 import { parseInvoiceText } from '../invoices/parse';
 import { publicFetch } from '../kitchen/ssrf';
@@ -133,4 +134,31 @@ test('text handling stays fast on long input', () => {
   const recipes = Array.from({ length: 100 }, (_, i) => ({ id: `r${i}`, ingredients: ing }));
   rankRecipesByCoverage(recipes as never, Array.from({ length: 20 }, (_, i) => `term${i} word${i}`));
   assert.ok(Date.now() - t0 < 5000);
+});
+
+test('numbers outside the range are refused', () => {
+  assert.throws(() => JSON.parse('{"a":1e999}', jsonReviver));
+  assert.deepEqual(JSON.parse('{"a":-1.5e3}', jsonReviver), { a: -1500 });
+});
+
+test('a swapped product does not keep the previous price', () => {
+  const line = { id: 'l', productId: '1', unitEur: 1, priceEur: 1, label: 'x', qty: 1, unit: 'count', checked: true };
+  applySuggestion({ lines: [line] } as never, { apply: { action: 'switch-product', lineId: 'l', productId: '2' } } as never);
+  assert.equal(line.productId, '2');
+  assert.equal(line.unitEur, undefined);
+  assert.equal(line.priceEur, null);
+});
+
+test('planning a week stays fast with many long recipes', () => {
+  const ingredients = () => Array.from({ length: 100 }, (_, i) => ({ name: `veg ${i} `.repeat(8).slice(0, 60), es: `verdura ${i} `.repeat(8).slice(0, 60), qty: 1, unit: 'g' }));
+  const recipes = Array.from({ length: 200 }, (_, i) => ({ id: `r${i}`, title: `r${i}`, cuisine: 'global', tags: [], prepMin: 5, cookMin: 5, servingsBase: 4, ingredients: ingredients() }));
+  const words = Array.from({ length: 30 }, (_, i) => `woord${i}`);
+  const household = {
+    adults: 2, kids: 0, allergies: words, dietRestrictions: ['vegan'], dislikes: words, loves: words, boostIngredients: words, seasonalLocal: true,
+    weeknightMaxMin: 60, cuisineWeights: {}, goals: { mode: null, kcalPerDinner: null }, nutritionScales: { calories: 5, carbs: 5, fish: 5, veg: 9, protein: 5 },
+  };
+  const t0 = Date.now();
+  const plan = suggestWeek(emptyPlan('2026-06-01', 2), recipes as never, household as never, new Date('2026-06-01T12:00:00'));
+  assert.ok(plan.days.some((d) => d.recipeId));
+  assert.ok(Date.now() - t0 < 4000);
 });

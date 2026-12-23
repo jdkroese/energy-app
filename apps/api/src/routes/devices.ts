@@ -445,11 +445,26 @@ export async function setDevicesArm(armed: boolean, mode?: ControlMode): Promise
 
 // ---- Per-device settings ----------------------------------------------------
 
+/** Copy of `raw` without the known fields that carry the wrong type (null still means "clear"). */
+function typedOnly<T extends object>(raw: T, types: Record<string, 'string' | 'number' | 'boolean'>): T {
+  const out = { ...raw } as Record<string, unknown>;
+  for (const [k, type] of Object.entries(types)) if (out[k] != null && typeof out[k] !== type) delete out[k];
+  return out as T;
+}
+const DEVICE_SETTING_TYPES = {
+  solarCoolEnabled: 'boolean', solarHeatEnabled: 'boolean', automationEnabled: 'boolean', invertPosition: 'boolean', solarP3Only: 'boolean',
+  room: 'string', roomId: 'string', comfortCeilingC: 'number', comfortFloorC: 'number', travelSec: 'number', learnedDrawW: 'number',
+} as const;
+const RULE_FIELD_TYPES = { name: 'string', enabled: 'boolean' } as const;
+const isDay = (d: unknown): d is number => typeof d === 'number' && Number.isInteger(d) && d >= 0 && d <= 6;
+const isClock = (v: unknown): v is string => typeof v === 'string' && /^(\d{1,2}:\d{2})?$/.test(v);
+
 export function setDeviceSettings(
   id: string,
   // travelSec accepts null to explicitly CLEAR the timed-positioning config (vs. undefined = leave).
-  patch: Partial<DeviceSettings> & { travelSec?: number | null },
+  raw: Partial<DeviceSettings> & { travelSec?: number | null },
 ): unknown {
+  const patch = typedOnly(raw, DEVICE_SETTING_TYPES);
   const saved = store.update((s) => {
     const existing = s.deviceSettings[id] ?? {};
     // Per-direction solar flags are the source of truth. A legacy `automationEnabled`
@@ -579,7 +594,7 @@ function buildWindows(raw: unknown): ScheduleWindow[] {
   const list = Array.isArray(raw) ? raw : [];
   const out: ScheduleWindow[] = [];
   for (const w of list) {
-    if (w && typeof w.start === 'string' && typeof w.end === 'string') {
+    if (w && isClock(w.start) && isClock(w.end)) {
       const win: ScheduleWindow = {
         start: w.start,
         end: w.end,
@@ -622,14 +637,15 @@ function assertNoOverlap(candidate: Schedule): void {
   if (!res.ok) throw badInput(res.reason);
 }
 
-export function createSchedule(body: Partial<Schedule>): unknown {
+export function createSchedule(raw: Partial<Schedule>): unknown {
+  const body = typedOnly(raw, RULE_FIELD_TYPES);
   const s: Schedule = {
     id: newId('sched'),
     name: body.name?.trim() || 'New rule',
     enabled: body.enabled ?? true,
     type: RULE_TYPE(body.type),
     scope: buildScope(body.scope),
-    days: Array.isArray(body.days) ? body.days.filter((d) => d >= 0 && d <= 6) : [1, 2, 3, 4, 5],
+    days: Array.isArray(body.days) ? body.days.filter(isDay) : [1, 2, 3, 4, 5],
     windows: buildWindows(body.windows),
     action: buildAction(body.action),
     condition: buildCondition(body.condition),
@@ -641,7 +657,8 @@ export function createSchedule(body: Partial<Schedule>): unknown {
   return { ts: new Date().toISOString(), schedule: s };
 }
 
-export function updateSchedule(id: string, body: Partial<Schedule>): unknown {
+export function updateSchedule(id: string, raw: Partial<Schedule>): unknown {
+  const body = typedOnly(raw, RULE_FIELD_TYPES);
   const cur = store.get().schedules.find((x) => x.id === id);
   if (!cur) throw badInput(`schedule ${id} not found`);
   const merged: Schedule = {
@@ -650,7 +667,7 @@ export function updateSchedule(id: string, body: Partial<Schedule>): unknown {
     enabled: body.enabled ?? cur.enabled,
     type: body.type !== undefined ? RULE_TYPE(body.type) : cur.type,
     scope: body.scope !== undefined ? buildScope(body.scope) : cur.scope,
-    days: Array.isArray(body.days) ? body.days.filter((d) => d >= 0 && d <= 6) : cur.days,
+    days: Array.isArray(body.days) ? body.days.filter(isDay) : cur.days,
     windows: body.windows !== undefined ? buildWindows(body.windows) : cur.windows,
     action: body.action !== undefined ? buildAction(body.action, cur.action) : cur.action,
     condition: body.condition !== undefined ? buildCondition(body.condition) : cur.condition,
@@ -762,7 +779,8 @@ function sanitizeParams(
   );
 }
 
-export function createAutomation(body: Partial<Automation>): unknown {
+export function createAutomation(raw: Partial<Automation>): unknown {
+  const body = typedOnly(raw, RULE_FIELD_TYPES);
   const type: Automation['type'] =
     body.type === 'tariff_arbitrage'
       ? 'tariff_arbitrage'
@@ -805,7 +823,8 @@ export function createAutomation(body: Partial<Automation>): unknown {
   return { ts: new Date().toISOString(), automation: a };
 }
 
-export function updateAutomation(id: string, body: Partial<Automation>): unknown {
+export function updateAutomation(id: string, raw: Partial<Automation>): unknown {
+  const body = typedOnly(raw, RULE_FIELD_TYPES);
   const saved = store.update((st) => {
     const idx = st.automations.findIndex((x) => x.id === id);
     if (idx < 0) return null;

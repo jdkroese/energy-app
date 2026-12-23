@@ -94,6 +94,10 @@ function importLimit(req: Request, res: Response, next: NextFunction): void {
   next();
 }
 
+function planLimit(req: Request, res: Response, next: NextFunction): void {
+  if (rateLimited(`plan:${req.user?.id}`, 60, 60_000)) return limited(res);
+  next();
+}
 function recipeLimit(req: Request, res: Response, next: NextFunction): void {
   if (rateLimited(`recipe:${req.user?.id}`, 120, 60 * 60_000)) return limited(res);
   next();
@@ -101,6 +105,10 @@ function recipeLimit(req: Request, res: Response, next: NextFunction): void {
 
 const MAX_QUESTION = 1000;
 const MAX_RECIPES = 5000;
+const MAX_INGREDIENT_TEXT = 12_000;
+/** A shop product id as it appears in shop addresses. */
+const productIdOf = (v: unknown): string | null =>
+  typeof v === 'string' && /^[\w.-]{1,40}$/.test(v) && !/^\.+$/.test(v) ? v : null;
 /** Strings of a list in a body: only text, each bounded. */
 const texts = (v: unknown[], maxItems: number, maxLen: number): string[] =>
   v.filter((x): x is string => typeof x === 'string').slice(0, maxItems).map((s) => s.slice(0, maxLen));
@@ -263,6 +271,7 @@ function sanitizeRecipe(body: Partial<Recipe>, existing?: Recipe): Omit<Recipe, 
           ...(i.pantryStaple ? { pantryStaple: true as const } : {}),
         }))
     : existing?.ingredients ?? [];
+  if (ingredients.reduce((n, i) => n + i.name.length + i.es.length, 0) > MAX_INGREDIENT_TEXT) throw badInput('the ingredient list is too long');
   const steps = Array.isArray(body.steps)
     ? body.steps
         .filter((s) => s && typeof (s as { text?: unknown }).text === 'string')
@@ -280,7 +289,7 @@ function sanitizeRecipe(body: Partial<Recipe>, existing?: Recipe): Omit<Recipe, 
     ...(typeof body.sourceUrl === 'string' && httpUrl(body.sourceUrl) ? { sourceUrl: httpUrl(body.sourceUrl)! } : existing?.sourceUrl ? { sourceUrl: existing.sourceUrl } : {}),
     servingsBase:
       typeof body.servingsBase === 'number' && body.servingsBase > 0
-        ? Math.min(24, Math.round(body.servingsBase))
+        ? Math.min(24, Math.max(1, Math.round(body.servingsBase)))
         : existing?.servingsBase ?? 4,
     prepMin: typeof body.prepMin === 'number' ? Math.max(0, body.prepMin) : existing?.prepMin ?? 15,
     cookMin: typeof body.cookMin === 'number' ? Math.max(0, body.cookMin) : existing?.cookMin ?? 30,
@@ -781,6 +790,7 @@ kitchenRouter.put(
 // Deterministic engine — no LLM. body {day?} re-suggests a single slot.
 kitchenRouter.post(
   '/plan/suggest',
+  planLimit,
   wrap((req) => {
     const weekStart = weekParam(req);
     const b = (req.body ?? {}) as { day?: string };
@@ -859,6 +869,7 @@ const REQUEST_LIMIT = 6;
 
 kitchenRouter.post(
   '/plan/request',
+  planLimit,
   wrap(async (req) => {
     const weekStart = weekParam(req);
     const b = (req.body ?? {}) as { date?: unknown; text?: unknown; excludeIds?: unknown };
@@ -930,8 +941,8 @@ kitchenRouter.put(
         .filter((s) => s && typeof s.name === 'string' && s.name.trim())
         .slice(0, MAX_LIST)
         .map((s) => ({
-          id: typeof s.id === 'string' && s.id ? s.id : kitchen.newId('staple'),
-          ...(typeof s.productId === 'string' ? { productId: s.productId } : {}),
+          id: typeof s.id === 'string' && s.id ? s.id.slice(0, 80) : kitchen.newId('staple'),
+          ...(productIdOf(s.productId) ? { productId: s.productId } : {}),
           name: String(s.name).trim().slice(0, 80),
           defaultQty: typeof s.defaultQty === 'number' && s.defaultQty > 0 ? Math.min(99, Math.round(s.defaultQty)) : 1,
           cadence: s.cadence === 'biweekly' || s.cadence === 'monthly' ? s.cadence : 'weekly',
@@ -1005,17 +1016,17 @@ kitchenRouter.put(
           source:
             l.source === 'staple' || l.source === 'manual' || l.source === 'tablet' || l.source === 'regular' ? l.source : 'recipe',
           ...(Array.isArray(l.recipeIds) ? { recipeIds: l.recipeIds.filter((x): x is string => typeof x === 'string') } : {}),
-          productId: typeof l.productId === 'string' ? l.productId : null,
-          ingredientKey: typeof l.ingredientKey === 'string' ? l.ingredientKey : '',
+          productId: productIdOf(l.productId),
+          ingredientKey: typeof l.ingredientKey === 'string' ? l.ingredientKey.slice(0, 200) : '',
           label: String(l.label).slice(0, 120),
           qty: typeof l.qty === 'number' && Number.isFinite(l.qty) ? Math.min(100_000, Math.max(0, l.qty)) : 1,
-          unit: typeof l.unit === 'string' ? l.unit : 'count',
+          unit: typeof l.unit === 'string' ? l.unit.slice(0, 30) : 'count',
           checked: l.checked !== false,
           ...(l.pantry ? { pantry: true } : {}),
           ...(l.incomparable ? { incomparable: true } : {}),
           // Prices are the server's: the last looked-up unit price is carried over from the stored
           // draft (enrichLines refreshes it); a price in the request is ignored.
-          ...storedUnitEur(stored, typeof l.productId === 'string' ? l.productId : null),
+          ...storedUnitEur(stored, productIdOf(l.productId)),
         }));
     }
     if (b.status === 'draft' || b.status === 'submitted') current.status = b.status;
@@ -1228,7 +1239,7 @@ kitchenRouter.post(
     const key = String(b.ingredientKey ?? '').trim();
     const productId = String(b.productId ?? '').trim();
     if (!key || !productId) throw badInput('ingredientKey and productId required');
-    if (key.length > 200 || isUnsafeKey(key) || !/^[\w.-]{1,40}$/.test(productId) || /^\.+$/.test(productId)) {
+    if (key.length > 200 || isUnsafeKey(key) || !productIdOf(productId)) {
       throw badInput('unknown product');
     }
     const product = await mercadona.getProduct(productId);

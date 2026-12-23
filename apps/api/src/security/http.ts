@@ -92,7 +92,10 @@ const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 export const isUnsafeKey = (key: string): boolean => UNSAFE_KEYS.has(key);
 
 /** JSON.parse reviver: drop `__proto__` members so merging a body can never touch a prototype. */
-export const jsonReviver = (key: string, value: unknown): unknown => (key === '__proto__' ? undefined : value);
+export const jsonReviver = (key: string, value: unknown): unknown => {
+  if (typeof value === 'number' && !Number.isFinite(value)) throw new SyntaxError('number out of range'); // e.g. 1e999
+  return key === '__proto__' ? undefined : value;
+};
 
 /** Ids in the path are used as map keys in many handlers — refuse the unsafe ones once, here. */
 export function rejectUnsafePath(req: Request, res: Response, next: NextFunction): void {
