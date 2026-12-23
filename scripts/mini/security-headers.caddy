@@ -1,0 +1,20 @@
+# Response headers for the static web app (the API sets its own, see apps/api/src/security/http.ts).
+# NOT installed automatically. On the mini, in the Caddyfile that serves the app on :8080:
+#   1. add at the top of the file:      import /path/to/security-headers.caddy
+#   2. add inside the :8080 site block: import security_headers
+#   3. validate, then reload (see Caddyfile.snippet).
+#
+# No script-src on purpose: the 3D home view runs its own inline scripts in a sandboxed srcdoc frame,
+# which inherits this policy.
+(security_headers) {
+	@app not path /api/*
+	header @app {
+		X-Content-Type-Options nosniff
+		X-Frame-Options SAMEORIGIN
+		Referrer-Policy strict-origin-when-cross-origin
+		Permissions-Policy "camera=(), microphone=(), geolocation=(self), payment=()"
+		Strict-Transport-Security "max-age=15552000"
+		Content-Security-Policy "frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"
+		-Server
+	}
+}
