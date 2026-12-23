@@ -29,7 +29,7 @@ import {
   weekStartOf,
 } from '../kitchen/engine';
 import { enrichLines } from '../kitchen/enrich';
-import { assertRealFillAllowed, assertUnderSpendCap, buildCartPlan, SpendCapError, wireLines } from '../kitchen/cart';
+import { assertRealFillAllowed, assertUnderSpendCap, buildCartPlan, lineQuantity, SpendCapError, wireLines } from '../kitchen/cart';
 import { applySuggestion, buildSuggestions, isMuted, muteKey } from '../kitchen/suggestions';
 import { cleanAnswer, rankRecipesByCoverage } from '../kitchen/whatcanimake';
 import {
@@ -81,11 +81,12 @@ const wrap =
 function limited(res: Response): void {
   res.status(429).json({ error: 'Too many requests — try again later', code: 'RATE_LIMITED' });
 }
-function aiLimit(req: Request, res: Response, next: NextFunction): void {
+function aiBudgetSpent(req: Request): boolean {
   const id = req.user?.id;
-  if (rateLimited(`ai:10m:${id}`, AI_MAX_PER_10_MIN, 10 * 60_000) || rateLimited(`ai:day:${id}`, AI_MAX_PER_DAY, 24 * 60 * 60_000)) {
-    return limited(res);
-  }
+  return rateLimited(`ai:10m:${id}`, AI_MAX_PER_10_MIN, 10 * 60_000) || rateLimited(`ai:day:${id}`, AI_MAX_PER_DAY, 24 * 60 * 60_000);
+}
+function aiLimit(req: Request, res: Response, next: NextFunction): void {
+  if (aiBudgetSpent(req)) return limited(res);
   next();
 }
 function importLimit(req: Request, res: Response, next: NextFunction): void {
@@ -696,15 +697,19 @@ function planFor(weekStart: string): MealPlan {
 
 function weekParam(req: Request): string {
   const raw = String(req.query.week ?? '').trim();
-  if (raw && /^\d{4}-\d{2}-\d{2}$/.test(raw)) return weekStartOf(new Date(`${raw}T12:00:00`));
-  return weekStartOf(new Date());
+  if (!raw || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return weekStartOf(new Date());
+  const day = new Date(`${raw}T12:00:00`);
+  if (!(Math.abs(day.getTime() - Date.now()) < 400 * 24 * 60 * 60_000)) throw badInput('week out of range');
+  return weekStartOf(day);
 }
 
 kitchenRouter.get(
   '/plan',
   wrap((req) => {
     const weekStart = weekParam(req);
-    return { ts: ts(), plan: planFor(weekStart) };
+    const d = kitchen.get();
+    // Reading a week does not store it; the first change does (planFor).
+    return { ts: ts(), plan: d.plans[weekStart] ?? emptyPlan(weekStart, d.household.adults + d.household.kids) };
   }),
 );
 
@@ -840,7 +845,6 @@ const REQUEST_LIMIT = 6;
 
 kitchenRouter.post(
   '/plan/request',
-  aiLimit,
   wrap(async (req) => {
     const weekStart = weekParam(req);
     const b = (req.body ?? {}) as { date?: unknown; text?: unknown; excludeIds?: unknown };
@@ -862,7 +866,7 @@ kitchenRouter.post(
 
     let ordered = ranked;
     let aiUsed = false;
-    if (text && ranked.length > 1 && claude.isFeatureEnabled('plannerRequestBox')) {
+    if (text && ranked.length > 1 && claude.isFeatureEnabled('plannerRequestBox') && !aiBudgetSpent(req)) {
       const pool = ranked.slice(0, REQUEST_AI_POOL);
       const library = pool
         .map(
@@ -978,6 +982,11 @@ kitchenRouter.put(
     const current = d.orderDraft;
     if (Array.isArray(b.lines)) {
       const incoming = b.lines as Partial<OrderLine>[];
+      const stored = current.lines;
+      const unitEurFor = (productId: string | null): { unitEur?: number } => {
+        const prev = productId ? stored.find((x) => x.productId === productId && (x.unitEur ?? x.priceEur) != null) : undefined;
+        return prev ? { unitEur: prev.unitEur ?? prev.priceEur! / lineQuantity(prev) } : {};
+      };
       current.lines = incoming
         .filter((l) => l && typeof l === 'object' && typeof l.label === 'string')
         .slice(0, MAX_LIST)
@@ -989,14 +998,14 @@ kitchenRouter.put(
           productId: typeof l.productId === 'string' ? l.productId : null,
           ingredientKey: typeof l.ingredientKey === 'string' ? l.ingredientKey : '',
           label: String(l.label).slice(0, 120),
-          qty: typeof l.qty === 'number' && Number.isFinite(l.qty) ? Math.max(0, l.qty) : 1,
+          qty: typeof l.qty === 'number' && Number.isFinite(l.qty) ? Math.min(100_000, Math.max(0, l.qty)) : 1,
           unit: typeof l.unit === 'string' ? l.unit : 'count',
           checked: l.checked !== false,
           ...(l.pantry ? { pantry: true } : {}),
           ...(l.incomparable ? { incomparable: true } : {}),
-          // Client-carried price survives only for unmapped lines (mapped ones are
-          // recomputed server-side in enrichLines below).
-          ...(typeof l.priceEur === 'number' ? { priceEur: l.priceEur } : {}),
+          // Prices are the server's: the last looked-up unit price is carried over from the stored
+          // draft (enrichLines refreshes it); a price in the request is ignored.
+          ...unitEurFor(typeof l.productId === 'string' ? l.productId : null),
         }));
     }
     if (b.status === 'draft' || b.status === 'submitted') current.status = b.status;
@@ -1288,6 +1297,11 @@ kitchenRouter.post(
 
 // ---- Cart fill (P2, docs/41 §2 — THE headline; never touches checkout) --------------------------
 
+/** Real fills of the last hour: a fill ADDS to the cart, so the cap covers them together. */
+const FILL_WINDOW_MS = 60 * 60_000;
+let recentFills: { at: number; eur: number }[] = [];
+let filling = false;
+
 kitchenRouter.post(
   '/order/fill-cart',
   blockKiosk,
@@ -1351,12 +1365,16 @@ kitchenRouter.post(
     // unavailable/obsolete items: buildCartPlan already SKIPPED them out of the payload
     // (skipped, reason 'unpriced'), so they can't hold up the fill — they come back in
     // the response for the user to resolve. The cap still judges the priced total.
+    recentFills = recentFills.filter((f) => Date.now() - f.at < FILL_WINDOW_MS);
     try {
-      assertRealFillAllowed(plan, cfg.spendCapEur);
+      assertRealFillAllowed(plan, cfg.spendCapEur, recentFills.reduce((sum, f) => sum + f.eur, 0));
     } catch (e) {
-      if (e instanceof SpendCapError) throw badInput(e.message); // belt+braces — already refused above
+      if (e instanceof SpendCapError) throw badInput(e.message);
       throw e;
     }
+    if (filling) throw badInput('a cart fill is already running');
+    filling = true;
+    try {
 
     // The cart must land on the store we priced against (docs/41 §2).
     const wh = await mercadonaAuth.checkWarehouseMatch(cfg.warehouse);
@@ -1367,6 +1385,8 @@ kitchenRouter.post(
       );
     }
 
+    // Counted before sending: a request that fails halfway may still have reached the cart.
+    recentFills.push({ at: Date.now(), eur: plan.totalEur });
     const result = await mercadonaAuth.fillCart(payload.lines);
     const now = ts();
     kitchen.update((k) => {
@@ -1398,6 +1418,9 @@ kitchenRouter.post(
       capEur: cfg.spendCapEur,
       cartUrl: 'https://tienda.mercadona.es',
     };
+    } finally {
+      filling = false;
+    }
   }),
 );
 

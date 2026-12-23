@@ -3,7 +3,7 @@
 //
 // Security posture:
 //  - No user enumeration: /login → generic 401; /request-reset → always 200.
-//  - Per-email lockout: 5 fails → 15 min lock; attempts are also bounded per address and per IP.
+//  - Lockout per account and address: 5 fails → 15 min lock; attempts are also bounded per IP and per account.
 //  - bcrypt(12) password hashes; sha256-only token storage.
 //  - 2FA via OTP (whatsapp|email), 6-digit, 10-min, 5 attempts.
 
@@ -77,6 +77,9 @@ export const authRouter = Router();
 const RESET_BASE = 'https://home.hirobo.nl/reset';
 const SETUP_BASE = 'https://home.hirobo.nl/setup';
 
+/** Text from a request body; anything else counts as empty. */
+const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+
 function ctx(req: Request) {
   return { ua: userAgent(req), ip: clientIp(req) };
 }
@@ -97,38 +100,40 @@ function signIn(req: Request, res: Response, userId: string): void {
 authRouter.post('/login', async (req: Request, res: Response) => {
   const body = (req.body ?? {}) as { email?: unknown; password?: unknown };
   const email = normalizeEmail(body.email);
-  const password = String(body.password ?? '');
+  const password = str(body.password);
 
   // Lockout is checked first; response is the same generic 401 to avoid
   // distinguishing locked vs. wrong-password (no enumeration / oracle).
-  if (!email || isLockedOut(email)) {
+  const ip = clientIp(req);
+  if (!email || isLockedOut(email, ip)) {
     res.status(401).json({ error: 'Invalid email or password' });
     return;
   }
 
   // Counted before the (slow) password check, so a burst of parallel guesses is bounded too.
-  const ipKey = `login:ip:${clientIp(req)}`;
+  const ipKey = `login:ip:${ip}`;
   const emailKey = `login:email:${email}`;
+  const user = findUserByEmail(email);
+  const knownAddress = !!user && store.get().auth.sessions.some((x) => x.userId === user.id && x.ip === ip);
   if (
     rateLimited(ipKey, LOGIN_MAX_PER_IP, SIGNIN_WINDOW_MS) ||
-    rateLimited(emailKey, LOGIN_MAX_PER_EMAIL, SIGNIN_WINDOW_MS)
+    (!knownAddress && rateLimited(emailKey, LOGIN_MAX_PER_EMAIL, SIGNIN_WINDOW_MS))
   ) {
     audit('sign-in throttled', req);
     res.status(401).json({ error: 'Invalid email or password' });
     return;
   }
 
-  const user = findUserByEmail(email);
   // Always one bcrypt compare, so an unknown address answers as slowly as a known one.
   const ok = await verifyPassword(password, user?.passwordHash ?? null);
   if (!user || !ok) {
-    if (user) recordFailedLogin(email); // only count attempts on real accounts
+    if (user) recordFailedLogin(email, ip); // only count attempts on real accounts
     audit('sign-in failed', req, user?.id);
     res.status(401).json({ error: 'Invalid email or password' });
     return;
   }
 
-  clearLoginAttempts(email);
+  clearLoginAttempts(email, ip);
   resetLimit(ipKey);
   resetLimit(emailKey);
 
@@ -161,7 +166,7 @@ authRouter.post('/verify-otp', async (req: Request, res: Response) => {
     trustDevice?: unknown;
   };
   const email = normalizeEmail(body.email);
-  const code = String(body.code ?? '');
+  const code = str(body.code);
   const user = email ? findUserByEmail(email) : undefined;
   if (!user) {
     res.status(401).json({ error: 'Invalid or expired code' });
@@ -222,8 +227,8 @@ authRouter.post('/request-reset', async (req: Request, res: Response) => {
   // when limited we simply skip the token mint + send.
   const limited =
     !email ||
-    rateLimited(`reset:email:${email}`, RESET_MAX_PER_EMAIL, RESET_WINDOW_MS) ||
-    rateLimited(`reset:ip:${clientIp(req)}`, RESET_MAX_PER_IP, RESET_WINDOW_MS);
+    rateLimited(`reset:ip:${clientIp(req)}`, RESET_MAX_PER_IP, RESET_WINDOW_MS) ||
+    rateLimited(`reset:email:${email}`, RESET_MAX_PER_EMAIL, RESET_WINDOW_MS);
   // The wall-tablet account never signs in with a password, so it has nothing to reset.
   if (user && user.role !== 'kiosk' && !limited) {
     audit('password reset requested', req, user.id);
@@ -241,7 +246,7 @@ authRouter.post('/request-reset', async (req: Request, res: Response) => {
 
 authRouter.post('/reset', async (req: Request, res: Response) => {
   const body = (req.body ?? {}) as { token?: unknown; password?: unknown };
-  const token = String(body.token ?? '');
+  const token = str(body.token);
   let password: string;
   try {
     password = assertStrongPassword(body.password);
@@ -272,7 +277,7 @@ authRouter.post('/reset', async (req: Request, res: Response) => {
 
 authRouter.post('/setup', async (req: Request, res: Response) => {
   const body = (req.body ?? {}) as { token?: unknown; password?: unknown; name?: unknown };
-  const token = String(body.token ?? '');
+  const token = str(body.token);
   let password: string;
   try {
     password = assertStrongPassword(body.password);
@@ -289,7 +294,7 @@ authRouter.post('/setup', async (req: Request, res: Response) => {
 
   const hash = await hashPassword(password);
   setPasswordHash(user.id, hash);
-  const name = String(body.name ?? '').trim();
+  const name = str(body.name).trim();
   if (name) {
     store.update((s) => {
       const u = s.auth.users.find((x) => x.id === user.id);
@@ -388,8 +393,8 @@ authRouter.post('/users', requireAdmin, (req: Request, res: Response) => {
   const body = (req.body ?? {}) as { email?: unknown; name?: unknown; role?: unknown };
   try {
     const user = createUser({
-      email: String(body.email ?? ''),
-      name: String(body.name ?? ''),
+      email: str(body.email),
+      name: str(body.name),
       role: body.role === 'admin' ? 'admin' : 'user',
     });
     const token = createSetupToken(user);

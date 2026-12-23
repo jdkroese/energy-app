@@ -5,9 +5,16 @@
 
 import * as claude from '../connectors/claude';
 import { guardedFetch, SsrfBlockedError } from './ssrf';
+import { dropElements, elements, metaContent, stripTags } from './html-scan';
 import type { Cuisine, Recipe, RecipeIngredient, RecipeStep } from './types';
 
 const TIMEOUT_MS = 10_000;
+/** Bounds on what one imported page can make us process and store. */
+const MAX_HTML_CHARS = 3_000_000;
+const MAX_LD_NODES = 10_000;
+const MAX_ITEMS = 200;
+const MAX_LINE = 300;
+const MAX_STEP = 4000;
 const UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
@@ -36,7 +43,7 @@ async function fetchHtml(url: string): Promise<string | null> {
     if (!res.ok) return null;
     const type = res.headers.get('content-type') ?? '';
     if (!type.includes('html') && !type.includes('text')) return null;
-    return await res.text();
+    return (await res.text()).slice(0, MAX_HTML_CHARS);
   } catch (e) {
     if (e instanceof SsrfBlockedError) throw e;
     return null;
@@ -71,23 +78,20 @@ function isRecipeNode(node: unknown): node is LdRecipe {
 
 /** Pull every JSON-LD block and hunt for a Recipe node (handles @graph + arrays). */
 export function extractJsonLdRecipe(html: string): LdRecipe | null {
-  const blocks = [...html.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)];
-  for (const b of blocks) {
+  for (const b of elements(html, 'script')) {
+    if (!/type=["']application\/ld\+json["']/i.test(b.attrs)) continue;
     let parsed: unknown;
     try {
-      parsed = JSON.parse(b[1].trim());
+      parsed = JSON.parse(b.body.trim());
     } catch {
       continue;
     }
     const queue: unknown[] = [parsed];
-    while (queue.length) {
-      const node = queue.shift();
+    for (let i = 0; i < queue.length && i < MAX_LD_NODES; i++) {
+      const node = queue[i];
       if (isRecipeNode(node)) return node;
-      if (Array.isArray(node)) queue.push(...node);
-      else if (node && typeof node === 'object') {
-        const g = (node as { '@graph'?: unknown })['@graph'];
-        if (Array.isArray(g)) queue.push(...g);
-      }
+      const inner = Array.isArray(node) ? node : (node as { '@graph'?: unknown } | null)?.['@graph'];
+      if (Array.isArray(inner)) for (const n of inner.slice(0, MAX_LD_NODES)) queue.push(n);
     }
   }
   return null;
@@ -105,7 +109,7 @@ function firstImage(image: unknown): string | null {
 
 /** ISO-8601 duration (PT1H30M) → minutes. */
 export function durationMin(iso: string | undefined): number | null {
-  if (!iso) return null;
+  if (typeof iso !== 'string') return null;
   const m = iso.match(/^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?/i);
   if (!m) return null;
   const mins = (Number(m[1]) || 0) * 1440 + (Number(m[2]) || 0) * 60 + (Number(m[3]) || 0);
@@ -121,8 +125,9 @@ function parseYield(y: LdRecipe['recipeYield']): number {
 function instructionTexts(ins: unknown): string[] {
   const out: string[] = [];
   const walk = (node: unknown): void => {
+    if (out.length >= MAX_ITEMS) return;
     if (typeof node === 'string') {
-      const t = node.replace(/<[^>]+>/g, '').trim();
+      const t = stripTags(node.slice(0, 5 * MAX_STEP)).trim().slice(0, MAX_STEP);
       if (t) out.push(t);
     } else if (Array.isArray(node)) node.forEach(walk);
     else if (node && typeof node === 'object') {
@@ -138,7 +143,7 @@ function instructionTexts(ins: unknown): string[] {
 
 /** "200 g arroz" / "2 cucharadas de aceite" / "1 onion, diced" → {qty, unit, name}. */
 export function parseIngredientLine(line: string): RecipeIngredient {
-  const clean = line.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+  const clean = stripTags(line.slice(0, 5 * MAX_LINE)).replace(/\s+/g, ' ').trim().slice(0, MAX_LINE);
   const m = clean.match(/^([\d.,/½¼¾⅓⅔]+)\s*(kg|g|gr|gramos|ml|l|litros?|cl|tbsp|tsp|cucharadas?|cucharaditas?|cups?|tazas?|dientes?|cloves?|unidades?|uds?\.?)?\s*(?:de\s+)?(.+)$/i);
   if (!m) return { name: clean, es: clean, qty: null, unit: 'to taste' };
   const qty = parseAmount(m[1]);
@@ -189,8 +194,10 @@ function guessCuisine(ld: LdRecipe): Cuisine {
 }
 
 function fromJsonLd(ld: LdRecipe, url: string): ImportResult['recipe'] | null {
-  const title = typeof ld.name === 'string' ? ld.name.trim() : '';
-  const ingredients = Array.isArray(ld.recipeIngredient) ? ld.recipeIngredient.filter((x) => typeof x === 'string') : [];
+  const title = typeof ld.name === 'string' ? ld.name.trim().slice(0, 200) : '';
+  const ingredients = Array.isArray(ld.recipeIngredient)
+    ? ld.recipeIngredient.filter((x) => typeof x === 'string').slice(0, MAX_ITEMS)
+    : [];
   const steps = instructionTexts(ld.recipeInstructions);
   if (!title || ingredients.length === 0 || steps.length === 0) return null;
   const prep = durationMin(ld.prepTime);
@@ -235,10 +242,7 @@ interface LlmRecipe {
 async function fromClaude(html: string, url: string): Promise<ImportResult['recipe'] | null> {
   if (!claude.isFeatureEnabled('importParsing')) return null;
   // Strip tags/scripts and clamp the page to keep the call small.
-  const text = html
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
+  const text = stripTags(dropElements(dropElements(html, 'script'), 'style'), ' ')
     .replace(/\s+/g, ' ')
     .slice(0, 14_000);
   const parsed = await claude.completeJSON<LlmRecipe>({
@@ -293,17 +297,12 @@ async function fromClaude(html: string, url: string): Promise<ImportResult['reci
 }
 
 function ogImage(html: string): string | null {
-  const m =
-    html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i) ??
-    html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i);
-  return m ? m[1] : null;
+  return metaContent(html, 'og:image');
 }
 
 function ogTitle(html: string): string | undefined {
-  const m =
-    html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i) ??
-    html.match(/<title[^>]*>([^<]+)<\/title>/i);
-  return m ? m[1].trim() : undefined;
+  const title = metaContent(html, 'og:title') ?? elements(html, 'title')[0]?.body;
+  return title?.trim().slice(0, 200) || undefined;
 }
 
 // ---- Entry point ---------------------------------------------------------------------

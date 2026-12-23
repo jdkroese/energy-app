@@ -38,7 +38,7 @@ jobs:
             const auth = JSON.parse(fs.readFileSync(process.env.STATE, "utf8")).auth || {};
             const u = (auth.users || []).filter((x) => x.role !== "kiosk")[Number(process.env.ACCOUNT) - 1];
             if (!u) { console.error("no such account"); process.exit(1); }
-            const locked = (auth.loginAttempts || {})[u.email] || "none";
+            const locked = Object.entries(auth.loginAttempts || {}).filter(([k, v]) => k.startsWith(u.email + "|") && v.lockedUntil > Date.now()).length;
             fs.writeFileSync(process.argv[1], JSON.stringify({ email: u.email, hasPassword: !!u.passwordHash, twoFactor: u.twoFactor, locked }, null, 2) + "\n");
             fs.writeFileSync(process.argv[2], JSON.stringify({ email: u.email }));
           ' "$FILE" "$OUT/request.json" 2>/dev/null || { echo "::error::account not found or state not readable"; exit 1; }

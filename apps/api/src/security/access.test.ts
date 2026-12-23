@@ -167,6 +167,62 @@ test('repeated wrong passwords stop being checked, also for unknown addresses', 
   assert.equal(other.status, 200);
 });
 
+test('guesses from one address do not lock the owner out elsewhere', async () => {
+  const login = (ip: string, password: string) =>
+    fetch(`${s.url}/api/auth/login`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': ip }, body: JSON.stringify({ email: 'user@example.test', password }),
+    });
+  for (let i = 0; i < 6; i++) assert.equal((await login('7.7.7.7', 'wrong-password')).status, 401);
+  assert.equal((await login('7.7.7.7', PASSWORD)).status, 401);
+  assert.equal((await login('6.6.6.6', PASSWORD)).status, 200);
+});
+
+test('odd input on the public account routes is refused quietly', async () => {
+  for (const path of ['login', 'verify-otp', 'request-reset', 'reset', 'setup']) {
+    const odd = { toString: 1, valueOf: 1 };
+    const code = await status(null, 'POST', `/api/auth/${path}`, { email: odd, password: odd, code: odd, token: odd });
+    assert.ok(code < 500, `${path} → ${code}`);
+  }
+});
+
+test('the server decides the price of an order line and covers the whole quantity', async () => {
+  const line = { label: 'big', productId: '1111', source: 'regular', unit: 'count', qty: 100, priceEur: 0.01 };
+  const { draft } = await body(await s.call('user', 'PUT', '/api/kitchen/order/draft', { lines: [line, { ...line, productId: '2222', priceEur: -5000 }] }));
+  for (const l of draft.lines) assert.equal(l.priceEur ?? null, null);
+  assert.equal(await status('user', 'POST', '/api/kitchen/order/fill-cart', {}), 400);
+});
+
+test('reading a week stores nothing and strange dates are refused', async () => {
+  const day = new Date(Date.now() + 200 * 86_400_000).toISOString().slice(0, 10);
+  const { plan } = await body(await s.call('kiosk', 'GET', `/api/kitchen/plan?week=${day}`));
+  assert.equal(plan.days.length, 7);
+  assert.ok(!readFileSync(`${s.dir}/kitchen.json`, 'utf8').includes(plan.weekStart));
+  assert.equal(await status('kiosk', 'GET', '/api/kitchen/plan?week=2025-99-99'), 400);
+});
+
+test('alert notes stay bounded and the tablet does not see contact details', async () => {
+  assert.equal(await status('kiosk', 'POST', `/api/alerts/${'x'.repeat(300)}/ack`, {}), 400);
+  const { channels } = await body(await s.call('kiosk', 'GET', '/api/settings'));
+  assert.equal(channels.whatsapp.number, '');
+  assert.equal(channels.email.address, '');
+});
+
+test('a deleted member no longer receives notifications', async () => {
+  const made = await body(await s.call('admin', 'POST', '/api/auth/users', { email: 'gone@example.test', name: 'G', role: 'user' }));
+  const setup = await fetch(`${s.url}/api/auth/setup`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: made.setupToken, password: 'a long enough password', name: 'G' }),
+  });
+  const cookie = (setup.headers.get('set-cookie') ?? '').split(';')[0];
+  const sub = { subscription: { endpoint: 'https://8.8.4.4/gone', keys: { p256dh: 'a', auth: 'b' } } };
+  const r = await fetch(`${s.url}/api/push/subscribe`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify(sub) });
+  assert.equal(r.status, 200);
+  const has = () => s.state().pushSubscriptions.some((x: any) => x.endpoint === 'https://8.8.4.4/gone');
+  assert.ok(has());
+  const id = s.state().auth.users.find((u: any) => u.email === 'gone@example.test').id;
+  assert.equal(await status('admin', 'DELETE', `/api/auth/users/${id}`), 200);
+  assert.ok(!has());
+});
+
 test('no reset link, code or address reaches the log', async () => {
   const ask = (email: string) => status(null, 'POST', '/api/auth/request-reset', { email });
   assert.equal(await ask('user@example.test'), 200);

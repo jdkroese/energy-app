@@ -97,16 +97,17 @@ export function setEventsConfig(body: unknown): unknown {
   return { ts: new Date().toISOString(), eventsConfig };
 }
 
-export async function getSettings(): Promise<unknown> {
+/** `showContacts` false (wall tablet) leaves out the household's number and address. */
+export async function getSettings(showContacts = true): Promise<unknown> {
   const probe = await probeAll();
   const channels = store.get().channels;
 
   return {
     ts: new Date().toISOString(),
     channels: {
-      whatsapp: { number: channels.whatsapp.number, enabled: channels.whatsapp.enabled },
+      whatsapp: { number: showContacts ? channels.whatsapp.number : '', enabled: channels.whatsapp.enabled },
       push: { enabled: channels.push.enabled },
-      email: { address: channels.email.address, enabled: channels.email.enabled },
+      email: { address: showContacts ? channels.email.address : '', enabled: channels.email.enabled },
     },
     voltageMonitor: store.get().voltageMonitor,
     connections: [

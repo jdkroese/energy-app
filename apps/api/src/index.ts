@@ -541,7 +541,7 @@ app.post(
 // ---- Alerts ----
 app.get(
   "/api/alerts",
-  wrap(() => getAlerts()),
+  wrap((req) => getAlerts(req.user?.role !== "kiosk")),
 );
 app.patch(
   "/api/alerts/channels",
@@ -614,7 +614,7 @@ app.get(
 // ---- Settings ----
 app.get(
   "/api/settings",
-  wrap(() => getSettings()),
+  wrap((req) => getSettings(req.user?.role !== "kiosk")),
 );
 // Event-monitor thresholds (high-load / high-current) — read any-authed; PATCH follows
 // the alert-config pattern (not admin-gated, like voltage-monitor beside it).
@@ -690,7 +690,7 @@ app.get(
 );
 app.post(
   "/api/push/subscribe",
-  wrap((req) => subscribe((req.body ?? {}) as never)),
+  wrap((req) => subscribe((req.body ?? {}) as never, req.user!.id)),
 );
 
 // ---- Battery control (REAL device writes) ----

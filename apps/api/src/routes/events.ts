@@ -17,6 +17,7 @@ import {
 } from '../events';
 import { deviceNameIndex } from '../device-index';
 import * as store from '../store';
+import { rememberAlertStatus } from './alerts';
 
 /**
  * Read-path enrichment: attach `deviceName` (friendly/user-assigned) + `deviceType` (routing
@@ -149,9 +150,7 @@ export function setEventStatus(id: string, status: 'ack' | 'resolved'): unknown 
     e.code = 'BAD_INPUT';
     throw e;
   }
-  store.update((s) => {
-    s.alertOverrides[id] = { status };
-  });
+  rememberAlertStatus(id, status);
   return { ts: new Date().toISOString(), id, status };
 }
 

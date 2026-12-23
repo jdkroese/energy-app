@@ -307,6 +307,8 @@ export interface PushSubscriptionKeys {
   auth: string;
 }
 export interface StoredPushSubscription {
+  /** Whose device this is (absent on subscriptions from before this was recorded). */
+  userId?: string;
   endpoint: string;
   expirationTime?: number | null;
   keys: PushSubscriptionKeys;

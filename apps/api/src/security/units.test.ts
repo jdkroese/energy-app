@@ -9,6 +9,11 @@ import { clientIp, jsonReviver, safeMessage } from './http';
 import { publicFetch } from '../kitchen/ssrf';
 import { assertStrongPassword, verifyPassword as verify } from '../auth/password';
 import { rateLimited, resetLimit } from '../auth/ratelimit';
+import { extractJsonLdRecipe } from '../kitchen/import';
+import { dropElements, elements, metaContent, stripTags } from '../kitchen/html-scan';
+import { assertRealFillAllowed, buildCartPlan, SpendCapError } from '../kitchen/cart';
+import { enrichLines } from '../kitchen/enrich';
+import type { OrderLine } from '../kitchen/types';
 
 const req = (peer: string, headers: Record<string, string>) => ({ socket: { remoteAddress: peer }, headers }) as unknown as Request;
 
@@ -49,4 +54,42 @@ test('rate limit counts, and a reset clears it', () => {
   assert.equal(rateLimited('t', 1, 1000), true);
   resetLimit('t');
   assert.equal(rateLimited('t', 1, 1000), false);
+});
+
+test('a flood of one kind of key does not clear another limit', () => {
+  assert.equal(rateLimited('ai:day:u1', 1, 60_000), false);
+  for (let i = 0; i < 10_050; i++) rateLimited(`reset:email:${i}@example.test`, 3, 60_000);
+  assert.equal(rateLimited('ai:day:u1', 1, 60_000), true);
+});
+
+test('page scanning reads normal pages and stays fast on hostile ones', () => {
+  const page =
+    `<html><head><title>Soup | Site</title><meta content='https://e.com/a.jpg' property='og:image'></head><body>` +
+    `<SCRIPT type="application/ld+json">{"@graph":[{"@type":"WebPage"},{"@type":["Recipe"],"name":"Soup"}]}</SCRIPT><p>Hi</p></body></html>`;
+  assert.equal(extractJsonLdRecipe(page)?.name, 'Soup');
+  assert.equal(metaContent(page, 'og:image'), 'https://e.com/a.jpg');
+  assert.equal(elements(page, 'title')[0].body, 'Soup | Site');
+  assert.equal(stripTags(dropElements(page, 'script')).includes('Recipe'), false);
+
+  const started = Date.now();
+  for (const part of ['<script ', '<script type="application/ld+json">', '<meta property="og:image" ', '<title>', '<', '<style']) {
+    const hostile = part.repeat(Math.ceil(2_000_000 / part.length));
+    extractJsonLdRecipe(hostile);
+    metaContent(hostile, 'og:image');
+    elements(hostile, 'title');
+    stripTags(dropElements(hostile, 'style'));
+  }
+  assert.ok(Date.now() - started < 10_000);
+});
+
+test('spend cap: price covers the shipped quantity, and recent fills count', async () => {
+  const line: OrderLine = { id: 'a', source: 'recipe', ingredientKey: 'k', label: 'meat', productId: '1', qty: 40, unit: 'count', checked: true };
+  const product = { unitPrice: 50, packSize: { qty: 1, unit: 'kg' } } as never;
+  await enrichLines([line], {}, async () => product);
+  const plan = buildCartPlan([line]);
+  assert.equal(plan.items[0].quantity, 40);
+  assert.equal(plan.totalEur, 2000);
+  assert.throws(() => assertRealFillAllowed(plan, 100), SpendCapError);
+  assert.doesNotThrow(() => assertRealFillAllowed(plan, 2500));
+  assert.throws(() => assertRealFillAllowed(plan, 2500, 600), SpendCapError);
 });

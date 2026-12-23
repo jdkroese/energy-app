@@ -101,9 +101,13 @@ export class SpendCapError extends Error {
   }
 }
 
-/** Server-side spend cap (docs/41 §2): refuse any fill whose known total exceeds the cap. */
-export function assertUnderSpendCap(plan: CartPlan, capEur: number): void {
-  if (plan.totalEur > capEur) throw new SpendCapError(plan.totalEur, capEur);
+/**
+ * Server-side spend cap (docs/41 §2): refuse any fill whose known total exceeds the cap.
+ * `alreadyEur` = what recent fills put in the same cart (a fill adds to the cart).
+ */
+export function assertUnderSpendCap(plan: CartPlan, capEur: number, alreadyEur = 0): void {
+  const totalEur = Math.round((plan.totalEur + alreadyEur) * 100) / 100;
+  if (totalEur > capEur) throw new SpendCapError(totalEur, capEur);
 }
 
 /**
@@ -119,6 +123,6 @@ export function assertUnderSpendCap(plan: CartPlan, capEur: number): void {
  * response for the UI to list; the user resolves them (swap/remove) in Groceries. The cap
  * still judges the REAL, priced total that actually ships.
  */
-export function assertRealFillAllowed(plan: CartPlan, capEur: number): void {
-  assertUnderSpendCap(plan, capEur);
+export function assertRealFillAllowed(plan: CartPlan, capEur: number, alreadyEur = 0): void {
+  assertUnderSpendCap(plan, capEur, alreadyEur);
 }
