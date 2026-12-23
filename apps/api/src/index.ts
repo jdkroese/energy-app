@@ -295,11 +295,22 @@ import {
   setSceneControllersEnabled,
 } from "./routes/scene-controllers";
 import {
+  blockKiosk,
   requireAuth,
   requireAdmin,
   requireKioskOrAdmin,
 } from "./auth/middleware";
-import { bootstrapAdmin, seedDiederikAdmin } from "./auth/users";
+import { bootstrapAdmin } from "./auth/users";
+import { readCookie, SID } from "./auth/cookies";
+import { validateSession } from "./auth/sessions";
+import {
+  errorHandler,
+  jsonReviver,
+  rejectUnsafePath,
+  requireSameOrigin,
+  safeMessage,
+  securityHeaders,
+} from "./security/http";
 import multer from "multer";
 import * as store from "./store";
 import type {
@@ -309,24 +320,34 @@ import type {
   ControlMode,
 } from "./store";
 
+// State, history and tokens this process writes are for its own account only.
+process.umask(0o077);
+
 const app = express();
+app.disable("x-powered-by");
+app.use(securityHeaders, rejectUnsafePath, requireSameOrigin);
 // Memory-storage upload for irrigation garden photos (one image per zone; 8MB cap — the
 // route validates the actual mime/size). Photos are stored on disk, never sent to the box.
 const photoUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 8 * 1024 * 1024 },
+  limits: { fileSize: 8 * 1024 * 1024, files: 1, fields: 10, fieldSize: 64 * 1024 },
 });
 // Global JSON body parser with the default ~100KB cap. The invoice-save route carries
 // the original PDF as base64 (well over that), so it is EXCLUDED here and gets its own
 // higher-limit parser at its mount — keeping the tight default for every other route.
-const globalJson = express.json();
+const globalJson = express.json({ reviver: jsonReviver });
 app.use((req, res, next) => {
   if (req.method === "POST" && req.path === "/api/invoices") return next();
   return globalJson(req, res, next);
 });
 
 // --- PUBLIC routes (no session required): /api/health and /api/auth/* only ---
-app.get("/api/health", (_req: Request, res: Response) => {
+app.get("/api/health", (req: Request, res: Response) => {
+  // Anyone may see THAT it runs (deploy + uptime checks); versions and paths need a session.
+  if (!validateSession(readCookie(req, SID))) {
+    res.json({ ok: true, service: "energy-api", time: new Date().toISOString() });
+    return;
+  }
   // Fail-soft diagnostics for the durable metering store. Each lookup is wrapped so
   // health never throws even if the sqlite module is in a bad state — purely additive,
   // touches no DB behavior. Surfaces why db() is null on the mini (e.g. native ABI
@@ -404,7 +425,7 @@ const wrap =
       const isInput = err.code === "BAD_INPUT";
       res
         .status(isInput ? 400 : 502)
-        .json({ error: err.message, code: err.code ?? "UPSTREAM" });
+        .json({ error: safeMessage(err), code: err.code ?? "UPSTREAM" });
     }
   };
 
@@ -524,6 +545,7 @@ app.get(
 );
 app.patch(
   "/api/alerts/channels",
+  blockKiosk,
   wrap((req) => {
     const { type, enabled } = (req.body ?? {}) as {
       type?: string;
@@ -541,6 +563,7 @@ app.patch(
 );
 app.patch(
   "/api/alerts/rules/:id",
+  blockKiosk,
   wrap((req) => {
     const { enabled } = (req.body ?? {}) as { enabled?: boolean };
     return setRule(String(req.params.id), Boolean(enabled));
@@ -561,11 +584,13 @@ app.post(
 // Literal sub-paths registered BEFORE /:id so they aren't captured as an :id.
 app.get(
   "/api/events/export",
+  blockKiosk,
   (req: Request, res: Response) => {
     try {
       exportEvents(req, res);
     } catch (e) {
-      res.status(500).json({ error: (e as Error).message });
+      console.error("[events] export failed:", safeMessage(e));
+      res.status(500).json({ error: "Export failed" });
     }
   },
 );
@@ -599,11 +624,13 @@ app.get(
 );
 app.patch(
   "/api/settings/events-config",
+  blockKiosk,
   wrap((req) => setEventsConfig(req.body)),
 );
 app.put(
   "/api/settings/whatsapp",
-  wrap((req) => setWhatsAppNumber((req.body ?? {}).number)),
+  blockKiosk,
+  wrap((req) => setWhatsAppNumber((req.body ?? {}).number, req.user?.role === "admin")),
 );
 // Grid-voltage band monitor (reads any-authed; PATCH follows the alert-config pattern —
 // not admin-gated, like /api/alerts/rules + /api/alerts/channels it sits beside).
@@ -613,6 +640,7 @@ app.get(
 );
 app.patch(
   "/api/settings/voltage-monitor",
+  blockKiosk,
   wrap((req) => setVoltageMonitor(req.body)),
 );
 
@@ -639,10 +667,12 @@ app.post(
 );
 app.post(
   "/api/scenarios/:id/apply",
+  blockKiosk,
   wrap((req) => applyScenario(String(req.params.id))),
 );
 app.put(
   "/api/scenarios/:id",
+  blockKiosk,
   wrap((req) => {
     const body = (req.body ?? {}) as {
       def?: Partial<ScenarioDef>;
@@ -1087,12 +1117,12 @@ app.post("/api/invoices/parse", requireAdmin, parseUpload, (req, res) => {
 app.post(
   "/api/invoices",
   requireAdmin,
-  express.json({ limit: "20mb" }),
+  express.json({ limit: "20mb", reviver: jsonReviver }),
   postSave,
 );
-app.get("/api/invoices", getInvoicesList);
-app.get("/api/invoices/:id", getInvoiceDetail);
-app.get("/api/invoices/:id/pdf", getInvoicePdf);
+app.get("/api/invoices", blockKiosk, getInvoicesList);
+app.get("/api/invoices/:id", blockKiosk, getInvoiceDetail);
+app.get("/api/invoices/:id/pdf", blockKiosk, getInvoicePdf);
 app.delete("/api/invoices/:id", requireAdmin, deleteInvoice);
 
 // ---- Sonos speakers + house alarm (Phase 1) ----
@@ -1447,9 +1477,10 @@ app.post(
 // Read-only probe (any signed-in user) so the row shows live status like the others.
 app.post(
   "/api/integrations/airzone/test",
+  blockKiosk,
   wrap((req) => {
     const b = (req.body ?? {}) as { host?: string };
-    return testAirzone(b.host);
+    return testAirzone(b.host, req.user?.role === "admin");
   }),
 );
 app.put(
@@ -1463,9 +1494,10 @@ app.put(
 // Sungrow solar inverters — read-only probe (any signed-in user) + admin save.
 app.post(
   "/api/integrations/sungrow/test",
+  blockKiosk,
   wrap((req) => {
     const b = (req.body ?? {}) as { dongles?: unknown };
-    return testSungrow(b.dongles);
+    return testSungrow(b.dongles, req.user?.role === "admin");
   }),
 );
 app.put(
@@ -1557,7 +1589,7 @@ app.post(
         const err = e as Error & { code?: string };
         res
           .status(err.code === "BAD_INPUT" ? 400 : 500)
-          .json({ error: err.message });
+          .json({ error: err.code === "BAD_INPUT" ? err.message : "Upload failed" });
       }
     })();
   },
@@ -1605,9 +1637,10 @@ app.get(
 );
 app.post(
   "/api/integrations/rainbird/test",
+  blockKiosk,
   wrap((req) => {
     const b = (req.body ?? {}) as { host?: string; password?: string };
-    return testRainbird(b.host, b.password);
+    return testRainbird(b.host, b.password, req.user?.role === "admin");
   }),
 );
 app.put(
@@ -1765,6 +1798,9 @@ app.post("/api/kiosk/provision", requireAdmin, (req: Request, res: Response) =>
   provisionKiosk(req, res),
 );
 
+// Last: malformed bodies, oversized uploads and anything a handler let escape.
+app.use(errorHandler);
+
 // Ensure VAPID keys exist on boot (generate + persist if missing).
 try {
   notify.ensureVapid();
@@ -1777,13 +1813,6 @@ try {
   bootstrapAdmin();
 } catch (e) {
   console.error("[energy-api] auth bootstrap failed:", (e as Error).message);
-}
-
-// One-time owner-directed auth seeds (see auth/users.ts) — each applies at most once.
-try {
-  seedDiederikAdmin();
-} catch (e) {
-  console.error("[energy-api] auth seed failed:", (e as Error).message);
 }
 
 // Warm the event ring from the durable JSONL tail so the timeline survives a restart.

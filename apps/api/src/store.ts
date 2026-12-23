@@ -23,6 +23,8 @@ import type { Band } from "./tariff";
 export interface ChannelWhatsApp {
   number: string;
   enabled: boolean;
+  /** Set when a non-admin last changed the number: alerts still use it, account messages do not. */
+  setByMember?: boolean;
 }
 export interface ChannelPush {
   enabled: boolean;

@@ -9,7 +9,9 @@
 // guardrail settings are admin-gated.
 
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import { requireAdmin } from '../auth/middleware';
+import { blockKiosk, requireAdmin } from '../auth/middleware';
+import { AI_MAX_PER_10_MIN, AI_MAX_PER_DAY, IMPORT_MAX_PER_HOUR, rateLimited } from '../auth/ratelimit';
+import { isUnsafeKey, safeMessage } from '../security/http';
 import * as mercadona from '../connectors/mercadona';
 import * as mercadonaAuth from '../connectors/mercadona-auth';
 import * as claude from '../connectors/claude';
@@ -71,25 +73,49 @@ const wrap =
     } catch (e) {
       const err = e as Error & { code?: string };
       const isInput = err.code === 'BAD_INPUT';
-      res.status(isInput ? 400 : 502).json({ error: err.message, code: err.code ?? 'UPSTREAM' });
+      res.status(isInput ? 400 : 502).json({ error: safeMessage(err), code: err.code ?? 'UPSTREAM' });
     }
   };
+
+/** Bound what one account can spend on paid AI calls and server-side page fetches. */
+function limited(res: Response): void {
+  res.status(429).json({ error: 'Too many requests — try again later', code: 'RATE_LIMITED' });
+}
+function aiLimit(req: Request, res: Response, next: NextFunction): void {
+  const id = req.user?.id;
+  if (rateLimited(`ai:10m:${id}`, AI_MAX_PER_10_MIN, 10 * 60_000) || rateLimited(`ai:day:${id}`, AI_MAX_PER_DAY, 24 * 60 * 60_000)) {
+    return limited(res);
+  }
+  next();
+}
+function importLimit(req: Request, res: Response, next: NextFunction): void {
+  if (rateLimited(`import:${req.user?.id}`, IMPORT_MAX_PER_HOUR, 60 * 60_000)) return limited(res);
+  next();
+}
+
+const MAX_QUESTION = 1000;
+const MAX_LIST = 500;
+
+/** A web address a recipe may carry (it ends up in links and is fetched by the server), or null. */
+function httpUrl(raw: string): string | null {
+  try {
+    const u = new URL(raw.trim());
+    return (u.protocol === 'https:' || u.protocol === 'http:') && raw.length <= 2000 ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
+/** A recipe photo: a web address or a photo this server stored itself. */
+const photoUrl = (raw: string): string | null => (/^\/api\/kitchen\/photos\/[\w-]+$/.test(raw) ? raw : httpUrl(raw));
 
 const ts = () => new Date().toISOString();
 
 /**
  * Kiosk authority (P3, docs/32/38): the wall tablet may quick-add, log "cooked!" and run
  * timers, but must NEVER reach money-adjacent surfaces. The mounted router runs behind
- * the global requireAuth (a kiosk session passes), so the cart fill gets this explicit
- * block; account link/unlink + guardrail/Intelligence settings are requireAdmin already.
+ * the global requireAuth (a kiosk session passes), so the cart fill gets an explicit
+ * blockKiosk; account link/unlink + guardrail/Intelligence settings are requireAdmin already.
  */
-function blockKiosk(req: Request, res: Response, next: NextFunction): void {
-  if (req.user?.role === 'kiosk') {
-    res.status(403).json({ error: 'not available on the wall tablet' });
-    return;
-  }
-  next();
-}
 
 export const kitchenRouter = Router();
 
@@ -211,12 +237,13 @@ kitchenRouter.get(
 );
 
 function sanitizeRecipe(body: Partial<Recipe>, existing?: Recipe): Omit<Recipe, 'id' | 'createdAt' | 'updatedAt'> {
-  const title = (body.title ?? existing?.title ?? '').toString().trim();
+  const title = (body.title ?? existing?.title ?? '').toString().trim().slice(0, 200);
   if (!title) throw badInput('recipe needs a title');
   const cuisine: Cuisine = CUISINES.includes(body.cuisine as Cuisine) ? (body.cuisine as Cuisine) : (existing?.cuisine ?? 'global');
   const ingredients = Array.isArray(body.ingredients)
     ? body.ingredients
         .filter((i) => i && typeof i === 'object' && typeof (i as { es?: unknown }).es === 'string')
+        .slice(0, 200)
         .map((i) => ({
           name: String(i.name ?? i.es),
           es: String(i.es),
@@ -228,6 +255,7 @@ function sanitizeRecipe(body: Partial<Recipe>, existing?: Recipe): Omit<Recipe, 
   const steps = Array.isArray(body.steps)
     ? body.steps
         .filter((s) => s && typeof (s as { text?: unknown }).text === 'string')
+        .slice(0, 200)
         .map((s) => ({
           phase: s.phase === 'mise' ? ('mise' as const) : ('cook' as const),
           text: String(s.text),
@@ -236,9 +264,9 @@ function sanitizeRecipe(body: Partial<Recipe>, existing?: Recipe): Omit<Recipe, 
     : existing?.steps ?? [];
   return {
     title,
-    photo: typeof body.photo === 'string' ? body.photo : existing?.photo ?? null,
+    photo: typeof body.photo === 'string' ? photoUrl(body.photo) : existing?.photo ?? null,
     source: body.source === 'url' || body.source === 'seed' || body.source === 'ai' ? body.source : existing?.source ?? 'manual',
-    ...(typeof body.sourceUrl === 'string' ? { sourceUrl: body.sourceUrl } : existing?.sourceUrl ? { sourceUrl: existing.sourceUrl } : {}),
+    ...(typeof body.sourceUrl === 'string' && httpUrl(body.sourceUrl) ? { sourceUrl: httpUrl(body.sourceUrl)! } : existing?.sourceUrl ? { sourceUrl: existing.sourceUrl } : {}),
     servingsBase:
       typeof body.servingsBase === 'number' && body.servingsBase > 0
         ? Math.min(24, Math.round(body.servingsBase))
@@ -284,15 +312,17 @@ kitchenRouter.post(
 // URL import — JSON-LD first, Claude when Intelligence is on, manual prefill otherwise.
 kitchenRouter.post(
   '/recipes/import',
+  importLimit,
   wrap(async (req) => {
     const url = String((req.body as { url?: unknown })?.url ?? '').trim();
-    if (!url) throw badInput('body.url required');
+    if (!url || url.length > 2000) throw badInput('body.url required');
     const result = await importRecipeFromUrl(url);
     if (!result.ok || !result.recipe) {
       return { ts: ts(), ok: false, prefill: result.prefill, detail: result.detail };
     }
     const now = ts();
-    const recipe: Recipe = { ...result.recipe, id: kitchen.newId('recipe'), createdAt: now, updatedAt: now };
+    const photo = result.recipe.photo ? photoUrl(result.recipe.photo) : null; // chosen by the imported page
+    const recipe: Recipe = { ...result.recipe, photo, id: kitchen.newId('recipe'), createdAt: now, updatedAt: now };
     recipesRepo.insertRecipe(recipe);
     logEvent({
       class: 'system',
@@ -376,7 +406,7 @@ function onHandParam(req: Request): string[] {
   if (!Array.isArray(raw)) throw badInput('body.ingredients array required');
   const terms = raw
     .filter((x): x is string => typeof x === 'string')
-    .map((s) => s.trim())
+    .map((s) => s.trim().slice(0, 80))
     .filter(Boolean)
     .slice(0, 20);
   if (!terms.length) throw badInput('body.ingredients array required');
@@ -396,6 +426,7 @@ kitchenRouter.post(
 // the cooking-suggestions feature toggle; fails SOFT (ok:false) to the deterministic list.
 kitchenRouter.post(
   '/what-can-i-make/ideas',
+  aiLimit,
   wrap(async (req) => {
     const terms = onHandParam(req);
     if (!claude.isFeatureEnabled('cookingSuggestions')) {
@@ -430,12 +461,13 @@ kitchenRouter.post(
 // SOFT (ok:false) on off/parse/upstream errors — the deterministic finder still carries.
 kitchenRouter.post(
   '/what-can-i-make/answer',
+  aiLimit,
   wrap(async (req) => {
-    const question = String((req.body as { question?: unknown })?.question ?? '').trim();
+    const question = String((req.body as { question?: unknown })?.question ?? '').trim().slice(0, MAX_QUESTION);
     if (!question) throw badInput('body.question required');
     const onHandRaw = (req.body as { onHand?: unknown })?.onHand;
     const onHand = Array.isArray(onHandRaw)
-      ? onHandRaw.filter((x): x is string => typeof x === 'string').map((s) => s.trim()).filter(Boolean).slice(0, 20)
+      ? onHandRaw.filter((x): x is string => typeof x === 'string').map((s) => s.trim().slice(0, 80)).filter(Boolean).slice(0, 20)
       : [];
     if (!claude.isFeatureEnabled('cookingSuggestions')) {
       return { ts: ts(), ok: false, reason: 'intelligence-off', libraryIds: [], ideas: [] };
@@ -492,13 +524,14 @@ const GEN_CACHE_MAX = 40;
 
 kitchenRouter.post(
   '/recipes/generate',
+  aiLimit,
   wrap(async (req) => {
     const b = (req.body ?? {}) as { question?: unknown; ingredients?: unknown; count?: unknown };
-    const question = typeof b.question === 'string' ? b.question.trim() : '';
+    const question = typeof b.question === 'string' ? b.question.trim().slice(0, MAX_QUESTION) : '';
     const ingredients = Array.isArray(b.ingredients)
       ? b.ingredients
           .filter((x): x is string => typeof x === 'string')
-          .map((s) => s.trim())
+          .map((s) => s.trim().slice(0, 80))
           .filter(Boolean)
           .slice(0, 20)
       : [];
@@ -598,7 +631,7 @@ kitchenRouter.get('/photos/:recipeId', (req: Request, res: Response) => {
   }
   res.setHeader('Content-Type', file.contentType);
   res.setHeader('Content-Length', String(file.buffer.length));
-  res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+  res.setHeader('Cache-Control', 'private, max-age=604800, immutable');
   res.end(file.buffer);
 });
 
@@ -754,8 +787,9 @@ kitchenRouter.post(
 // library keyword fallback when the feature is off/unavailable (docs/39).
 kitchenRouter.post(
   '/plan/ask',
+  aiLimit,
   wrap(async (req) => {
-    const text = String((req.body as { text?: unknown })?.text ?? '').trim();
+    const text = String((req.body as { text?: unknown })?.text ?? '').trim().slice(0, MAX_QUESTION);
     if (!text) throw badInput('body.text required');
     const fallback = () => {
       const words = text
@@ -806,12 +840,13 @@ const REQUEST_LIMIT = 6;
 
 kitchenRouter.post(
   '/plan/request',
+  aiLimit,
   wrap(async (req) => {
     const weekStart = weekParam(req);
     const b = (req.body ?? {}) as { date?: unknown; text?: unknown; excludeIds?: unknown };
     const date = String(b.date ?? '').trim();
     if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) throw badInput('body.date (YYYY-MM-DD) required');
-    const text = typeof b.text === 'string' ? b.text.trim() : '';
+    const text = typeof b.text === 'string' ? b.text.trim().slice(0, MAX_QUESTION) : '';
     const excludeIds = Array.isArray(b.excludeIds) ? b.excludeIds.filter((x): x is string => typeof x === 'string') : [];
     planFor(weekStart);
     const d = kitchen.get();
@@ -875,6 +910,7 @@ kitchenRouter.put(
     const staples = kitchen.update((d) => {
       d.staples = (b.staples as Partial<StaplesItem>[])
         .filter((s) => s && typeof s.name === 'string' && s.name.trim())
+        .slice(0, MAX_LIST)
         .map((s) => ({
           id: typeof s.id === 'string' && s.id ? s.id : kitchen.newId('staple'),
           ...(typeof s.productId === 'string' ? { productId: s.productId } : {}),
@@ -944,6 +980,7 @@ kitchenRouter.put(
       const incoming = b.lines as Partial<OrderLine>[];
       current.lines = incoming
         .filter((l) => l && typeof l === 'object' && typeof l.label === 'string')
+        .slice(0, MAX_LIST)
         .map((l) => ({
           id: typeof l.id === 'string' && l.id ? l.id : kitchen.newId('line'),
           source:
@@ -1171,6 +1208,9 @@ kitchenRouter.post(
     const key = String(b.ingredientKey ?? '').trim();
     const productId = String(b.productId ?? '').trim();
     if (!key || !productId) throw badInput('ingredientKey and productId required');
+    if (key.length > 200 || isUnsafeKey(key) || !/^[\w.-]{1,40}$/.test(productId) || /^\.+$/.test(productId)) {
+      throw badInput('unknown product');
+    }
     const product = await mercadona.getProduct(productId);
     const entry: ProductMapEntry = {
       productId,

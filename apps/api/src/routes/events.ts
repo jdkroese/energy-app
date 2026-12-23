@@ -193,6 +193,7 @@ export function exportEvents(req: Request, res: Response): void {
 }
 
 function csvCell(v: string): string {
-  const s = String(v);
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  // A leading = + - @ (or tab/CR) would run as a formula in a spreadsheet; a quote keeps it text.
+  const s = String(v).replace(/^(?=[=+\-@\t\r])/, "'");
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }

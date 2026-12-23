@@ -303,7 +303,7 @@ export async function getCategoryProducts(categoryId: string): Promise<Mercadona
 
 /** Product detail (full price_instructions + photos). */
 export async function getProduct(productId: string): Promise<MercadonaProduct | null> {
-  const raw = await apiGet<RawProduct>(`products/${productId}/`);
+  const raw = await apiGet<RawProduct>(`products/${encodeURIComponent(productId)}/`);
   return raw ? normalizeProduct(raw) : null;
 }
 

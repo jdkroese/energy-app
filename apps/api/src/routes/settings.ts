@@ -14,7 +14,7 @@ function statusLabel(ok: boolean): string {
 const PHONE_RE = /^\+?[\d][\d\s().-]{6,18}\d$/;
 
 /** PUT /api/settings/whatsapp {number} → validate + persist the WhatsApp number. */
-export function setWhatsAppNumber(numberRaw: unknown): unknown {
+export function setWhatsAppNumber(numberRaw: unknown, byAdmin: boolean): unknown {
   const number = String(numberRaw ?? '').trim();
   const digits = number.replace(/\D/g, '');
   if (!PHONE_RE.test(number) || digits.length < 8 || digits.length > 15) {
@@ -23,10 +23,15 @@ export function setWhatsAppNumber(numberRaw: unknown): unknown {
     throw err;
   }
   const channels = store.update((s) => {
-    s.channels.whatsapp.number = number;
+    const w = s.channels.whatsapp;
+    // Account messages only go to a number an admin entered (auth/deliver.ts).
+    if (byAdmin) delete w.setByMember;
+    else if (w.number !== number) w.setByMember = true;
+    w.number = number;
     return s.channels;
   });
-  return { ts: new Date().toISOString(), channels };
+  const { setByMember: _internal, ...whatsapp } = channels.whatsapp;
+  return { ts: new Date().toISOString(), channels: { ...channels, whatsapp } };
 }
 
 /** GET /api/settings/voltage-monitor → the grid-voltage band config + chosen breaker id. */
