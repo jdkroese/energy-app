@@ -9,6 +9,8 @@ on:
     workflows: ["Deploy", "Ops - Account Recovery"]
     types: [completed]
 
+permissions: {}
+
 jobs:
   notify:
     if: ${{ github.event.workflow_run.conclusion == 'failure' }}

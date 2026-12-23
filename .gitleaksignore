@@ -1,0 +1,5 @@
+# Identifiers vendors ship inside their public apps and web shops (reviewed, not secrets).
+773bca711997e63eb2d5ed094bbef47874f900dd:apps/api/src/onecontrol.ts:gcp-api-key:3
+773bca711997e63eb2d5ed094bbef47874f900dd:apps/api/src/onecontrol.ts:gcp-api-key:5
+b59d1bed5bddb25a7c0de39ca854af4762afe574:apps/api/src/connectors/mercadona.ts:generic-api-key:260
+4e2db71d5b632278b779d9829f21ec0d7b6753c5:apps/api/src/connectors/panasonic.ts:generic-api-key:22

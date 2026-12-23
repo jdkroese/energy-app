@@ -11,9 +11,10 @@ name: Ops - Tuya v3.5 Probe
 # Calls status() only; never writes a datapoint, never actuates anything.
 # scripts/ + .github/ only, so deploy.yml skips it entirely.
 on:
-  push:
-    branches: [spike/tuya-lan-discover]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   v35-probe:
@@ -22,7 +23,7 @@ jobs:
     env:
       DATA_DIR: /Users/joris/sites/energy/.data
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install tinytuya into a throwaway venv
         run: |
@@ -35,5 +36,11 @@ jobs:
 
       - name: Probe protocol versions (read-only)
         run: |
-          set -euo pipefail
-          "$TUYA_PY" scripts/tuya-v35-probe.py
+          set +e -uo pipefail
+          # This repository is public, and so are its run logs: details go to a private file on the mini.
+          umask 077
+          OUT="$HOME/energy-ops"; mkdir -p "$OUT"
+          "$TUYA_PY" scripts/tuya-v35-probe.py > "$OUT/tuya-v35-probe.txt" 2>&1
+          RC=$?
+          echo "Exit $RC. Read it on the mini: ~/energy-ops/tuya-v35-probe.txt"
+          exit $RC
