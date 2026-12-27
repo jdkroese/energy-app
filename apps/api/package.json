@@ -14,7 +14,7 @@
     "@modelcontextprotocol/sdk": "^1.32.3",
     "@svrooij/sonos": "^2.7.0",
     "bcryptjs": "^2.4.3",
-    "better-sqlite3": "^12.11.1",
+    "better-sqlite3": "^13.2.0",
     "cookie": "^1.0.2",
     "dotenv": "^16.4.7",
     "express": "^5.1.0",
