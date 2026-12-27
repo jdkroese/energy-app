@@ -158,7 +158,7 @@ function parseBandLine(text: string, anchor: RegExp): BandLine | undefined {
 }
 
 // Number token used inside the line regexes (handles `1.005,64`, `-174,67`, `32,48`).
-const N = '(-?[\\d.]+,?\\d*)';
+const N = '(-?[\\d.]{1,20},?\\d{0,10})';
 
 /** Parse already-extracted invoice text into a tolerant ParsedInvoice. Never throws. */
 export function parseInvoiceText(text: string): ParsedInvoice {

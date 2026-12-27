@@ -16,11 +16,7 @@ declare global {
   }
 }
 
-export function clientIp(req: Request): string {
-  const fwd = req.headers['x-forwarded-for'];
-  if (typeof fwd === 'string' && fwd.length) return fwd.split(',')[0].trim();
-  return req.socket?.remoteAddress ?? '';
-}
+export { clientIp } from '../security/http';
 
 export function userAgent(req: Request): string {
   const ua = req.headers['user-agent'];
@@ -36,6 +32,18 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
     return;
   }
   req.user = result.user;
+  next();
+}
+
+/**
+ * Refuse the wall tablet (kiosk role) on routes outside its day-to-day controls: household settings,
+ * bills and connection checks. Runs after requireAuth.
+ */
+export function blockKiosk(req: Request, res: Response, next: NextFunction): void {
+  if (req.user?.role === 'kiosk') {
+    res.status(403).json({ error: 'not available on the wall tablet' });
+    return;
+  }
   next();
 }
 

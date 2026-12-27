@@ -17,6 +17,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { dataDir } from '../store';
+import { guardedFetch } from './ssrf';
 
 const MIN_DOWNLOAD_INTERVAL_MS = 10_000;
 const MIN_BYTES = 10 * 1024;
@@ -77,10 +78,14 @@ type FetchLike = (
   arrayBuffer(): Promise<ArrayBuffer>;
 }>;
 
-let fetchImpl: FetchLike = fetch as unknown as FetchLike;
+// The URL can come from a recipe a user typed or a page they imported, so it gets the same
+// public-address check, size cap and timeout as the importer.
+const safeFetch: FetchLike = (url, init) => guardedFetch(url, { ...init, signal: AbortSignal.timeout(20_000) });
+
+let fetchImpl: FetchLike = safeFetch;
 /** Test-only: swap the fetch implementation (pass nothing to restore the real one). */
 export function _setFetchForTests(fn?: FetchLike): void {
-  fetchImpl = fn ?? (fetch as unknown as FetchLike);
+  fetchImpl = fn ?? safeFetch;
 }
 
 export type DownloadOutcome =

@@ -33,6 +33,7 @@ export function createSession(userId: string, ctx: SessionContext): string {
   const raw = generateToken();
   const now = Date.now();
   store.update((s) => {
+    s.auth.sessions = s.auth.sessions.filter((x) => x.expiresAt > now);
     s.auth.sessions.push({
       tokenHash: sha256(raw),
       userId,

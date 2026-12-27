@@ -10,6 +10,7 @@
 import * as rainbird from "../connectors/rainbird";
 import * as store from "../store";
 import { resolveRoomId } from "../rooms";
+import { assertProbeHost } from "./integrations-config";
 import {
   issueIrrigation,
   appRunRemainingMs,
@@ -219,8 +220,8 @@ export function setIrrigationSettings(
     const existing = s.deviceSettings[id] ?? {};
     const merged = {
       ...existing,
-      roomId: patch.roomId !== undefined ? patch.roomId : existing.roomId,
-      name: patch.name !== undefined ? patch.name : existing.name,
+      roomId: patch.roomId === null || typeof patch.roomId === 'string' ? patch.roomId : existing.roomId,
+      name: typeof patch.name === 'string' ? patch.name : existing.name,
     };
     s.deviceSettings[id] = merged;
     return merged;
@@ -294,13 +295,16 @@ async function probeRainbird(
 /** POST /api/integrations/rainbird/test — probe without persisting (uses stored
  *  password when the body omits it, so a re-test of a saved box needs no re-entry). */
 export async function testRainbird(
-  hostRaw?: unknown,
-  passwordRaw?: unknown,
+  hostRaw: unknown,
+  passwordRaw: unknown,
+  isAdmin: boolean,
 ): Promise<ProbeResult> {
   const host = String(hostRaw ?? rainbird.host()).trim();
   const password = passwordRaw ? String(passwordRaw) : rainbird.password();
   if (!host) throw badInput("host required");
   if (!password) throw badInput("password required");
+  // The controller password goes to this address: only an admin may choose another one.
+  assertProbeHost(host, [rainbird.host()], isAdmin);
   const probe = await probeRainbird(host, password);
   if (probe.ok) return probe;
 

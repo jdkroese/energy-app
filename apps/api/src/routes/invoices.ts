@@ -14,6 +14,7 @@ import { Router, type Request, type Response } from 'express';
 import multer from 'multer';
 import { parseInvoicePdf, type ParsedInvoice } from '../invoices/parse';
 import * as invoices from '../invoices/store';
+import { DOCUMENT_CSP } from '../security/http';
 import {
   reconcile,
   effectiveParsed,
@@ -121,17 +122,21 @@ export function postSave(req: Request, res: Response): void {
     ...body.parsed,
     warnings: Array.isArray(body.parsed.warnings) ? body.parsed.warnings : [],
   };
+  if (body.edits !== undefined && (body.edits === null || typeof body.edits !== 'object' || Array.isArray(body.edits))) {
+    res.status(400).json({ error: 'invalid edits', code: 'BAD_INPUT' });
+    return;
+  }
   // Stable id from the factura number when present, else a timestamp id.
   const merged = { ...parsed, ...(body.edits ?? {}) };
   // The id is derived from the (client-controllable) factura number, so it MUST be
   // sanitised before it becomes a filesystem path key — otherwise a facturaNum like
   // `../../state` would let a save write/read outside the invoices dir. The raw
   // facturaNum is preserved as a DISPLAY field on `parsed`; only the path key is slugged.
-  const id = invoices.safeId(merged.facturaNum?.trim() || `inv-${Date.now()}`);
+  const id = invoices.safeId(String(merged.facturaNum ?? '').trim() || `inv-${Date.now()}`);
   const inv: invoices.Invoice = {
     id,
     uploadedAt: new Date().toISOString(),
-    sourceFile: body.sourceFile || `${id}.pdf`,
+    sourceFile: typeof body.sourceFile === 'string' && body.sourceFile ? body.sourceFile.slice(0, 255) : `${id}.pdf`,
     parsed,
     confirmed: true,
     edits: body.edits && Object.keys(body.edits).length ? body.edits : undefined,
@@ -139,7 +144,8 @@ export function postSave(req: Request, res: Response): void {
   if (body.pdfBase64) {
     try {
       const buf = Buffer.from(body.pdfBase64.replace(/^data:application\/pdf;base64,/, ''), 'base64');
-      if (buf.length) invoices.savePdf(id, buf);
+      // Only a real PDF is stored: the blob is served back as application/pdf.
+      if (buf.subarray(0, 1024).includes('%PDF-')) invoices.savePdf(id, buf);
     } catch {
       /* a bad blob doesn't block saving the record */
     }
@@ -188,6 +194,7 @@ export function getPdf(req: Request, res: Response): void {
     return;
   }
   res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Security-Policy', DOCUMENT_CSP);
   res.setHeader('Content-Disposition', `inline; filename="${inv.id}.pdf"`);
   res.send(buf);
 }

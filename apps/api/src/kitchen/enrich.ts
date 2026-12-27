@@ -7,6 +7,7 @@
 // getProduct is injectable for the degraded-latency unit test (enrich.test.ts).
 
 import * as mercadona from '../connectors/mercadona';
+import { lineQuantity } from './cart';
 import { packMath } from './engine';
 import type { OrderLine, OrderSuggestion, ProductMapEntry } from './types';
 
@@ -44,12 +45,18 @@ async function enrichOne(
     //   unitPrice != null → recompute fresh, mark LIVE-confirmed (priceEst = false)
     //   unitPrice == null → KEEP any existing line.priceEur as an ESTIMATE (priceEst =
     //     true) so the spend cap judges a REAL total; only null it when never priced.
-    const known = (fresh: number) => {
-      line.priceEur = fresh;
-      line.priceEst = false;
-    };
-    const degrade = () => {
-      if (line.priceEur != null) line.priceEst = true; // keep last-known as an estimate
+    // The price always covers the quantity that ships (lineQuantity), so the spend cap judges
+    // the same amounts the cart receives.
+    const cost = (unit: number) => Math.round(unit * lineQuantity(line) * 100) / 100;
+    const reprice = () => {
+      if (unitPrice != null) {
+        line.unitEur = unitPrice;
+        line.priceEur = cost(unitPrice);
+        line.priceEst = false;
+      } else if (line.unitEur != null) {
+        line.priceEur = cost(line.unitEur);
+        line.priceEst = true;
+      } else if (line.priceEur != null) line.priceEst = true; // keep last-known as an estimate
       else line.priceEur = null; // never had a price → truly unpriced
     };
     if (line.source === 'recipe') {
@@ -57,8 +64,7 @@ async function enrichOne(
       if (math) {
         line.packsNeeded = math.packsNeeded;
         line.coverageNote = math.coverageNote;
-        if (unitPrice != null) known(Math.round(unitPrice * math.packsNeeded * 100) / 100);
-        else degrade();
+        reprice();
         if ((line.recipeIds?.length ?? 0) > 1) {
           return {
             id: `auto-${line.id}`,
@@ -72,12 +78,10 @@ async function enrichOne(
         // Units incomparable (or pack size unknown) → assume one unit of the product.
         delete line.packsNeeded;
         delete line.coverageNote;
-        if (unitPrice != null) known(unitPrice);
-        else degrade();
+        reprice();
       }
     } else {
-      if (unitPrice != null) known(Math.round(unitPrice * Math.max(1, line.qty) * 100) / 100);
-      else degrade();
+      reprice();
     }
   } else if (line.source === 'recipe' || line.source === 'manual' || line.source === 'tablet') {
     line.needsMapping = true;

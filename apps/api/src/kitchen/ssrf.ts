@@ -4,8 +4,12 @@
 // live on it). Policy: resolve the hostname and refuse when ANY resolved address is
 // private/loopback/link-local — and re-check every redirect hop.
 
+import { lookup as lookupCb, type LookupAddress } from 'node:dns';
 import { lookup } from 'node:dns/promises';
-import { isIP } from 'node:net';
+import http from 'node:http';
+import https from 'node:https';
+import { isIP, type LookupFunction } from 'node:net';
+import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib';
 
 /** True for addresses a household server must never fetch on a user's behalf. */
 export function isPrivateIp(ip: string): boolean {
@@ -134,6 +138,73 @@ export async function assertPublicUrl(
 }
 
 const MAX_REDIRECTS = 5;
+/** Largest response body accepted from a user-chosen address (also after decompression). */
+export const MAX_FETCH_BYTES = 10 * 1024 * 1024;
+
+/**
+ * DNS lookup for the connection itself. assertPublicUrl() checks a name before the request, but the
+ * name could resolve differently a moment later; refusing here ties the check to the address used.
+ */
+const publicLookup: LookupFunction = (host, options, cb) => {
+  lookupCb(host, { ...options, all: true }, (err, found) => {
+    const addrs = found as unknown as LookupAddress[];
+    if (err) return cb(err, '', 4);
+    if (!addrs.length || addrs.some((a) => isPrivateIp(a.address))) {
+      return cb(new SsrfBlockedError(`host "${host}" resolves to a private address — refusing to fetch`), '', 4);
+    }
+    if (options.all) return (cb as unknown as (e: null, a: LookupAddress[]) => void)(null, addrs);
+    cb(null, addrs[0].address, addrs[0].family);
+  });
+};
+
+function decode(body: Buffer, encoding: string): Buffer {
+  const opts = { maxOutputLength: MAX_FETCH_BYTES };
+  if (encoding === 'gzip' || encoding === 'x-gzip') return gunzipSync(body, opts);
+  if (encoding === 'br') return brotliDecompressSync(body, opts);
+  if (encoding === 'deflate') return inflateSync(body, opts);
+  return body;
+}
+
+/** One GET through publicLookup, with a size cap. Never follows redirects (guardedFetch does). */
+export function publicFetch(urlStr: string, init: RequestInit = {}): Promise<Response> {
+  const url = new URL(urlStr);
+  return new Promise((ok, no) => {
+    const req = (url.protocol === 'https:' ? https : http).get(
+      url,
+      {
+        lookup: publicLookup,
+        headers: { ...Object.fromEntries(new Headers(init.headers)), 'accept-encoding': 'gzip, br' },
+        signal: init.signal ?? AbortSignal.timeout(20_000),
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        res.on('data', (c: Buffer) => {
+          size += c.length;
+          if (size > MAX_FETCH_BYTES) res.destroy(new Error('response too large'));
+          else chunks.push(c);
+        });
+        res.on('error', no);
+        res.on('end', () => {
+          try {
+            const status = res.statusCode ?? 502;
+            const headers = new Headers();
+            for (const k of ['content-type', 'location']) {
+              const v = res.headers[k];
+              if (typeof v === 'string') headers.set(k, v);
+            }
+            const body = decode(Buffer.concat(chunks), String(res.headers['content-encoding'] ?? '').toLowerCase());
+            const empty = status === 204 || status === 205 || status === 304;
+            ok(new Response(empty ? null : new Uint8Array(body), { status, headers }));
+          } catch (e) {
+            no(e as Error);
+          }
+        });
+      },
+    );
+    req.on('error', no);
+  });
+}
 
 /**
  * fetch() with the SSRF guard applied to the initial URL AND every redirect hop
@@ -143,7 +214,7 @@ const MAX_REDIRECTS = 5;
 export async function guardedFetch(
   urlStr: string,
   init: RequestInit,
-  fetchFn: typeof fetch = fetch,
+  fetchFn: (url: string, init: RequestInit) => Promise<Response> = publicFetch,
   resolve?: (host: string) => Promise<Array<{ address: string }>>,
 ): Promise<Response> {
   let url = new URL(urlStr);

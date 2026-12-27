@@ -43,10 +43,20 @@ export interface SavedPhoto {
   contentType: string;
 }
 
+/** The image type according to the file's own first bytes (the client's label is not proof). */
+function sniff(buf: Buffer): string | null {
+  if (buf.length < 12) return null;
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return "image/jpeg";
+  if (buf.readUInt32BE(0) === 0x89504e47) return "image/png";
+  if (buf.toString("latin1", 0, 4) === "RIFF" && buf.toString("latin1", 8, 12) === "WEBP") return "image/webp";
+  return null;
+}
+
 /** Validate + persist an uploaded photo buffer. Returns the new photoId, or throws BAD_INPUT. */
-export function savePhoto(buf: Buffer, mime: string): SavedPhoto {
-  const ext = MIME_EXT[mime];
-  if (!ext) {
+export function savePhoto(buf: Buffer, claimed: string): SavedPhoto {
+  const mime = Object.hasOwn(MIME_EXT, claimed) ? sniff(buf) : null;
+  const ext = mime ? MIME_EXT[mime] : undefined;
+  if (!mime || !ext) {
     const e = new Error("Photo must be a JPEG, PNG, or WebP image") as Error & {
       code: string;
     };

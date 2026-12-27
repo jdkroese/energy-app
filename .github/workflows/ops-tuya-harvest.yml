@@ -21,12 +21,6 @@ name: Ops - Tuya Harvest, Discover & Probe
 # only). scripts/ + .github/ only, and deploy.yml triggers on `main` alone —
 # running or merging this never restarts the API or disarms control.
 on:
-  # TEMPORARY (throwaway run branch): workflow_dispatch requires the workflow to
-  # exist on the default branch, which it does not until this lands on main. A
-  # push trigger scoped to this one branch is how we exercise it on the mini in
-  # the meantime. Drop this trigger when it merges.
-  push:
-    branches: [spike/tuya-lan-discover]
   workflow_dispatch:
     inputs:
       no_harvest:
@@ -38,6 +32,9 @@ on:
         required: false
         default: '75'
 
+permissions:
+  contents: read
+
 jobs:
   tuya-local:
     runs-on: [self-hosted, mini]
@@ -47,16 +44,21 @@ jobs:
       # tuya-local.json cache, and backups/ all live here.
       DATA_DIR: /Users/joris/sites/energy/.data
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Backup state.json, harvest local keys, reconcile device ids
         run: |
-          set -uo pipefail
-          if [ "${{ github.event.inputs.no_harvest }}" = "true" ]; then
-            node scripts/tuya-harvest.mjs --no-harvest
-          else
-            node scripts/tuya-harvest.mjs
-          fi
+          set +e -uo pipefail
+          # This repository is public, and so are its run logs: details go to a private file on the mini.
+          umask 077
+          OUT="$HOME/energy-ops"; mkdir -p "$OUT"
+          ARGS=(); [ "$NO_HARVEST" = "true" ] && ARGS+=(--no-harvest)
+          node scripts/tuya-harvest.mjs ${ARGS[@]+"${ARGS[@]}"} > "$OUT/tuya-harvest.txt" 2>&1
+          RC=$?
+          echo "Exit $RC. Read it on the mini: ~/energy-ops/tuya-harvest.txt"
+          exit $RC
+        env:
+          NO_HARVEST: ${{ github.event.inputs.no_harvest }}
 
       - name: Install tuyapi into a scratch dir (no repo/lockfile changes)
         run: |
@@ -68,15 +70,21 @@ jobs:
           rm -rf "$TUYA_LIB" && mkdir -p "$TUYA_LIB"
           cd "$TUYA_LIB"
           npm init -y >/dev/null 2>&1
-          npm install --no-audit --no-fund --silent tuyapi@7
+          npm install --no-audit --no-fund --silent --ignore-scripts tuyapi@7.7.1
           echo "TUYA_LIB=$TUYA_LIB" >> "$GITHUB_ENV"
 
       - name: Discover LAN ips over UDP, then read-only local probe
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           # tuyapi is CommonJS in a scratch dir — NODE_PATH + createRequire is how
           # the script picks it up (a bare ESM import would ignore NODE_PATH).
           export NODE_PATH="${TUYA_LIB}/node_modules"
-          node scripts/tuya-lan-discover.mjs
+          # This repository is public, and so are its run logs: details go to a private file on the mini.
+          umask 077
+          OUT="$HOME/energy-ops"; mkdir -p "$OUT"
+          node scripts/tuya-lan-discover.mjs > "$OUT/tuya-discover.txt" 2>&1
+          RC=$?
+          echo "Exit $RC. Read it on the mini: ~/energy-ops/tuya-discover.txt"
+          exit $RC
         env:
           LISTEN_SEC: ${{ github.event.inputs.listen_sec || '75' }}

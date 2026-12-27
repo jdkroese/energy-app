@@ -31,6 +31,7 @@ export const ACCESS_TTL_MS = 60 * 60 * 1000;
 export const REFRESH_TTL_MS = 60 * 24 * 60 * 60 * 1000;
 export const MAX_CLIENTS = 20;
 const UNUSED_CLIENT_TTL_MS = 24 * 60 * 60 * 1000;
+const UNUSED_CLIENT_GRACE_MS = 10 * 60 * 1000;
 const MAX_USED_REFRESH = 5;
 
 export class OAuthError extends Error {
@@ -76,6 +77,9 @@ export function registerClient(meta: { client_name?: unknown; redirect_uris?: un
     // Prune registrations that never completed a consent.
     const used = new Set(o.grants.map((g) => g.clientId));
     o.clients = o.clients.filter((c) => used.has(c.id) || now - c.createdAt < UNUSED_CLIENT_TTL_MS);
+    // Full: make room by dropping the oldest registration nobody approved (sign-in takes minutes).
+    const spare = o.clients.length >= MAX_CLIENTS ? o.clients.findIndex((c) => !used.has(c.id) && now - c.createdAt > UNUSED_CLIENT_GRACE_MS) : -1;
+    if (spare >= 0) o.clients.splice(spare, 1);
     if (o.clients.length >= MAX_CLIENTS) {
       throw new OAuthError('invalid_client_metadata', 'too many registered clients', 429);
     }

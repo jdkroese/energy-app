@@ -8,6 +8,8 @@ name: Ops - Device Registry Forensics
 on:
   workflow_dispatch:
 
+permissions: {}
+
 jobs:
   forensics:
     runs-on: [self-hosted, mini]
@@ -16,7 +18,11 @@ jobs:
       - name: Harvest device ids + names from state and event history
         run: |
           set -uo pipefail
-          DATA=/Users/joris/sites/energy/.data
+          export DATA=/Users/joris/sites/energy/.data
+          # This repository is public, and so are its run logs: details go to a private file on the mini.
+          umask 077
+          OUT="$HOME/energy-ops"; mkdir -p "$OUT"
+          {
 
           node -e '
             const fs = require("fs");
@@ -42,7 +48,6 @@ jobs:
             for (const m of txt.matchAll(/bf[0-9a-z]{15,25}/g)) counts[m[0]] = (counts[m[0]] || 0) + 1;
             for (const [id, n] of Object.entries(counts).sort((a, b) => b[1] - a[1])) console.log(id, n);
           ' 2>&1 | head -220
-          export DATA
 
           echo
           echo "===== events.jsonl: id -> sample names ====="
@@ -82,5 +87,7 @@ jobs:
               catch { console.log(ln.slice(0, 200)); }
             }
           ' 2>&1 | head -400
+          } > "$OUT/forensics.txt"
+          echo "Done. Read it on the mini: ~/energy-ops/forensics.txt"
         env:
           DATA: /Users/joris/sites/energy/.data

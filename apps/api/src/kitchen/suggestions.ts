@@ -223,6 +223,7 @@ export function applySuggestion(draft: OrderDraft, s: OrderSuggestion): boolean 
       const line = draft.lines.find((l) => l.id === ap.lineId);
       if (!line) return false;
       line.productId = ap.productId;
+      delete line.unitEur; // belongs to the previous product
       // Enrichment recomputes packs/price against the new product right after.
       delete line.packsNeeded;
       delete line.coverageNote;

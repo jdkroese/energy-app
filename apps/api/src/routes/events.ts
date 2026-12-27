@@ -17,6 +17,7 @@ import {
 } from '../events';
 import { deviceNameIndex } from '../device-index';
 import * as store from '../store';
+import { rememberAlertStatus } from './alerts';
 
 /**
  * Read-path enrichment: attach `deviceName` (friendly/user-assigned) + `deviceType` (routing
@@ -149,9 +150,7 @@ export function setEventStatus(id: string, status: 'ack' | 'resolved'): unknown 
     e.code = 'BAD_INPUT';
     throw e;
   }
-  store.update((s) => {
-    s.alertOverrides[id] = { status };
-  });
+  rememberAlertStatus(id, status);
   return { ts: new Date().toISOString(), id, status };
 }
 
@@ -193,6 +192,7 @@ export function exportEvents(req: Request, res: Response): void {
 }
 
 function csvCell(v: string): string {
-  const s = String(v);
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  // A leading = + - @ (or tab/CR) would run as a formula in a spreadsheet; a quote keeps it text.
+  const s = String(v).replace(/^(?=[=+\-@\t\r])/, "'");
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }

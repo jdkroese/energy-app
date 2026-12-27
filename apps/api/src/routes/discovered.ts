@@ -18,6 +18,7 @@ import {
   toDiscovered,
   deriveCapabilities,
   applyOverrides,
+  opensEntry,
   type DiscoveredDevice,
   type Capability,
 } from '../connectors/tuya-inference';
@@ -413,7 +414,8 @@ export async function testDeviceCommand(id: string, body: unknown): Promise<unkn
  * not be configured yet) and the controllable group/detail views (configured), so it
  * resolves capabilities from the override set when one exists, else raw inference.
  */
-export async function commandGeneric(id: string, input: GenericCommandInput): Promise<unknown> {
+/** `isAdmin` false (the default) refuses locks and door openers, whatever control type they use. */
+export async function commandGeneric(id: string, input: GenericCommandInput, isAdmin = false): Promise<unknown> {
   const deviceId = String(id ?? '').trim();
   if (!deviceId) throw badInput('device id required');
   if (!input || typeof input.dp !== 'string' || !input.dp) throw badInput('dp required');
@@ -431,6 +433,10 @@ export async function commandGeneric(id: string, input: GenericCommandInput): Pr
   if (!cap) throw badInput(`device ${deviceId} has no datapoint ${input.dp}`);
   if (cap.readOnly || cap.kind === 'measure' || cap.kind === 'status') {
     throw badInput(`datapoint ${input.dp} is read-only`);
+  }
+
+  if (!isAdmin && opensEntry(d.category ?? '', cap)) {
+    throw badInput('only an admin can operate this device');
   }
 
   const commands = buildGenericCommands(d, cap, input, spec); // may throw BAD_INPUT

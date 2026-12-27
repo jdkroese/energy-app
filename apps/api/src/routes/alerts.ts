@@ -638,7 +638,7 @@ function maskNumber(num: string): string {
   return `${cc} ••• ••• ${last3}`.trim();
 }
 
-export async function getAlerts(): Promise<unknown> {
+export async function getAlerts(showContacts = true): Promise<unknown> {
   const now = new Date().toISOString();
   const state = store.get();
 
@@ -660,7 +660,7 @@ export async function getAlerts(): Promise<unknown> {
         enabled: state.channels.whatsapp.enabled,
       },
       { type: 'Push', detail: 'This device', enabled: state.channels.push.enabled },
-      { type: 'Email', detail: state.channels.email.address, enabled: state.channels.email.enabled },
+      { type: 'Email', detail: showContacts ? state.channels.email.address : '', enabled: state.channels.email.enabled },
     ],
     // `rule-voltage` is intentionally omitted from the generic rule toggles — it has its
     // own config + control (Settings → Notifications "Grid voltage" card / voltageMonitor),
@@ -698,9 +698,20 @@ export function setRule(id: string, enabled: boolean): unknown {
   return { ts: new Date().toISOString(), id, enabled };
 }
 
-export function setAlertStatus(id: string, status: store.AlertStatus): unknown {
+const MAX_OVERRIDES = 1000;
+
+/** Remember an alert's status; only the newest ones are kept. */
+export function rememberAlertStatus(id: string, status: store.AlertStatus): void {
+  if (!id || id.length > 200) throw Object.assign(new Error('unknown alert'), { code: 'BAD_INPUT' });
   store.update((s) => {
+    delete s.alertOverrides[id]; // re-insert as the newest
     s.alertOverrides[id] = { status };
+    const keys = Object.keys(s.alertOverrides);
+    for (const k of keys.slice(0, Math.max(0, keys.length - MAX_OVERRIDES))) delete s.alertOverrides[k];
   });
+}
+
+export function setAlertStatus(id: string, status: store.AlertStatus): unknown {
+  rememberAlertStatus(id, status);
   return { ts: new Date().toISOString(), id, status };
 }

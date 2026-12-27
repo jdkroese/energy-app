@@ -14,7 +14,8 @@ import {
 } from './tokens';
 
 export function normalizeEmail(email: unknown): string {
-  return String(email ?? '').trim().toLowerCase();
+  if (typeof email !== 'string' || email.length > 254) return '';
+  return email.trim().toLowerCase();
 }
 
 export function findUserByEmail(email: string): AuthUser | undefined {
@@ -126,6 +127,7 @@ export function deleteUser(id: string): boolean {
     s.auth.otps = s.auth.otps.filter((x) => x.userId !== id);
     s.auth.resetTokens = s.auth.resetTokens.filter((x) => x.userId !== id);
     s.auth.setupTokens = s.auth.setupTokens.filter((x) => x.userId !== id);
+    s.pushSubscriptions = s.pushSubscriptions.filter((x) => x.userId !== id);
     return true;
   });
 }
@@ -134,22 +136,32 @@ export function setPasswordHash(userId: string, hash: string): void {
   store.update((s) => {
     const u = s.auth.users.find((x) => x.id === userId);
     if (u) u.passwordHash = hash;
+    // Any other outstanding setup link would let its holder set the password again.
+    s.auth.setupTokens = s.auth.setupTokens.filter((t) => t.userId !== userId);
   });
 }
 
 // ---- Login-attempt lockout ---------------------------------------------
 
 /** True if the email is currently locked out. */
-export function isLockedOut(email: string): boolean {
-  const norm = normalizeEmail(email);
-  const rec = store.get().auth.loginAttempts[norm];
+const MAX_LOCK_RECORDS = 500;
+
+/** Failures are kept per account AND address, so a stranger's guesses cannot lock the owner out. */
+const lockKey = (email: string, ip: string): string => `${normalizeEmail(email)}|${ip}`;
+
+export function isLockedOut(email: string, ip: string): boolean {
+  const rec = store.get().auth.loginAttempts[lockKey(email, ip)];
   return !!rec && rec.lockedUntil > Date.now();
 }
 
 /** Register a failed login; lock after LOGIN_MAX_ATTEMPTS. */
-export function recordFailedLogin(email: string): void {
-  const norm = normalizeEmail(email);
+export function recordFailedLogin(email: string, ip: string): void {
+  const norm = lockKey(email, ip);
   store.update((s) => {
+    const keys = Object.keys(s.auth.loginAttempts);
+    if (keys.length >= MAX_LOCK_RECORDS) {
+      for (const k of keys) if (s.auth.loginAttempts[k].lockedUntil < Date.now()) delete s.auth.loginAttempts[k];
+    }
     const rec = s.auth.loginAttempts[norm] ?? { count: 0, lockedUntil: 0 };
     if (rec.lockedUntil > Date.now()) return; // already locked
     rec.count += 1;
@@ -162,10 +174,12 @@ export function recordFailedLogin(email: string): void {
 }
 
 /** Clear the failure counter on a successful login. */
-export function clearLoginAttempts(email: string): void {
+export function clearLoginAttempts(email: string, ip?: string): void {
   const norm = normalizeEmail(email);
   store.update((s) => {
-    delete s.auth.loginAttempts[norm];
+    delete s.auth.loginAttempts[norm]; // records from before they were kept per address
+    if (ip !== undefined) delete s.auth.loginAttempts[lockKey(norm, ip)];
+    else for (const k of Object.keys(s.auth.loginAttempts)) if (k.startsWith(`${norm}|`)) delete s.auth.loginAttempts[k];
   });
 }
 
@@ -212,11 +226,11 @@ export function bootstrapAdmin(): void {
   const users = store.get().auth.users;
   if (users.length > 0) return;
 
-  const email = normalizeEmail(process.env.ADMIN_EMAIL ?? 'j.kroese@levante.nl');
+  const email = normalizeEmail(process.env.ADMIN_EMAIL || 'admin@localhost');
   const admin: AuthUser = {
     id: randomUUID(),
     email,
-    name: 'Joris',
+    name: 'Admin',
     role: 'admin',
     passwordHash: null,
     twoFactor: { enabled: false, channel: 'email' },
@@ -229,41 +243,4 @@ export function bootstrapAdmin(): void {
   console.log(
     `[auth] SETUP — set the admin password at: https://home.hirobo.nl/setup?token=${raw}`,
   );
-}
-
-// ---- One-time auth seeds -------------------------------------------------
-//
-// Small, owner-directed account changes applied exactly once at boot. Each is
-// keyed by a persisted seed key (store.auth.oneTimeSeedsApplied) rather than by
-// the target account's current state, so if the owner later reverses the change
-// through the Users screen, a subsequent restart won't silently re-apply it.
-
-function applySeedOnce(key: string, apply: () => void): void {
-  if (store.get().auth.oneTimeSeedsApplied.includes(key)) return;
-  apply();
-  store.update((s) => {
-    if (!s.auth.oneTimeSeedsApplied.includes(key)) s.auth.oneTimeSeedsApplied.push(key);
-  });
-}
-
-/**
- * 2026-08-11, owner-directed: grant dk@itronix.es (Diederik) admin access. Runs
- * once — creates the account (passwordHash null, setup link logged) if it doesn't
- * exist yet, or promotes an existing account to admin. The setup link can also be
- * fetched/regenerated later from the Users screen (admin-only "Setup link" action).
- */
-export function seedDiederikAdmin(): void {
-  applySeedOnce('2026-08-11:diederik-admin', () => {
-    const email = normalizeEmail('dk@itronix.es');
-    const existing = findUserByEmail(email);
-    if (!existing) {
-      const user = createUser({ email, name: 'Diederik', role: 'admin' });
-      const raw = createSetupToken(user);
-      console.log(
-        `[auth] SEED — Diederik admin created, setup link: https://home.hirobo.nl/setup?token=${raw}`,
-      );
-      return;
-    }
-    if (existing.role !== 'admin') updateUserRole(existing.id, 'admin');
-  });
 }

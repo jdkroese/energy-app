@@ -59,6 +59,12 @@ export function getIntegrationsConfig(): unknown {
 
 const HOST_RE = /^[a-z0-9.-]+(:\d+)?$/i;
 
+/** Only an admin may point a connection test at another address; others re-check the saved one. */
+export function assertProbeHost(host: string, saved: string[], isAdmin: boolean): void {
+  if (!HOST_RE.test(host)) badInput('Enter a valid host/IP');
+  if (!isAdmin && !saved.includes(host)) badInput('Only an admin can test another address');
+}
+
 /** Probe a candidate Sonnen host (+ optional token) without persisting. */
 async function probeSonnen(host: string, token?: string): Promise<ProbeResult> {
   try {
@@ -83,6 +89,7 @@ export async function testSonnen(hostRaw?: unknown, tokenRaw?: unknown): Promise
   const host = String(hostRaw ?? sonnenHost()).trim();
   const token = tokenRaw ? String(tokenRaw) : sonnenToken();
   if (!host) badInput('host required');
+  assertProbeHost(host, [], true);
   return probeSonnen(host, token || undefined);
 }
 
@@ -194,9 +201,10 @@ async function probeAirzone(host: string): Promise<ProbeResult> {
   }
 }
 
-export async function testAirzone(hostRaw?: unknown): Promise<ProbeResult> {
+export async function testAirzone(hostRaw: unknown, isAdmin: boolean): Promise<ProbeResult> {
   const host = String(hostRaw ?? airzoneHost()).trim();
   if (!host) badInput('host required');
+  assertProbeHost(host, [airzoneHost()], isAdmin);
   return probeAirzone(host);
 }
 
@@ -246,11 +254,13 @@ function parseDongles(raw: unknown): { ip: string; name?: string }[] {
   return out;
 }
 
-export async function testSungrow(donglesRaw?: unknown): Promise<ProbeResult> {
+export async function testSungrow(donglesRaw: unknown, isAdmin: boolean): Promise<ProbeResult> {
   const ips =
     donglesRaw === undefined ? sungrowConfig().map((d) => d.ip) : parseDongles(donglesRaw).map((d) => d.ip);
   if (ips.length === 0) badInput('at least one dongle IP required');
-  return probeSungrow(ips);
+  const saved = sungrowConfig().map((d) => d.ip);
+  for (const ip of ips.slice(0, 10)) assertProbeHost(ip, saved, isAdmin);
+  return probeSungrow(ips.slice(0, 10));
 }
 
 export async function setSungrow(donglesRaw?: unknown): Promise<unknown> {

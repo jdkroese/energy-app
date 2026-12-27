@@ -1,0 +1,13 @@
+# Reviewed false positives; anything else fails the "Checks" workflow. See also .gitleaksignore.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Made-up keys in test fixtures and documented test vectors"
+paths = [
+  '''apps/api/src/connectors/loqed/protocol\.test\.ts''',
+  '''apps/api/src/connectors/tuya\.test\.ts''',
+  '''apps/api/src/connectors/tuya-local\.test\.ts''',
+  '''apps/api/src/connectors/mercadona\.test\.ts''',
+  '''docs/55-loqed-locks\.md''',
+]

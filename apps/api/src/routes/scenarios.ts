@@ -38,8 +38,7 @@ export function getScenarios(): unknown {
 }
 
 export function applyScenario(id: string): unknown {
-  const exists = store.get().scenarios[id];
-  if (!exists) throw new Error(`scenario ${id} not found`);
+  if (!Object.hasOwn(store.get().scenarios, id)) throw new Error(`scenario ${id} not found`);
   store.update((s) => {
     s.activeScenario = id;
   });
@@ -64,14 +63,37 @@ export function applyScenario(id: string): unknown {
   return { ts: new Date().toISOString(), active: id };
 }
 
+const MAX_SCENARIOS = 50;
+
+/** Copy only the known fields of `raw` whose type matches the reference definition. */
+function pickTyped<T extends object>(raw: unknown, like: T): Partial<T> {
+  const out: Partial<T> = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const key of Object.keys(like) as (keyof T & string)[]) {
+    const v = Object.hasOwn(raw, key) ? (raw as Record<string, unknown>)[key] : undefined;
+    if (v === undefined || v === null || typeof v !== typeof like[key] || Array.isArray(v) !== Array.isArray(like[key])) continue;
+    if (typeof v === 'number' && !Number.isFinite(v)) continue;
+    out[key] = (typeof v === 'string' ? v.slice(0, 200) : v) as T[typeof key];
+  }
+  return out;
+}
+
 /** Persist (create or replace) a scenario definition. Partial defs merge over existing. */
-export function saveScenario(id: string, def: Partial<store.ScenarioDef>): unknown {
+export function saveScenario(id: string, raw: Partial<store.ScenarioDef>): unknown {
+  const known = store.get().scenarios;
+  const isNew = !Object.hasOwn(known, id);
+  if (isNew && (!/^[\w-]{1,60}$/.test(id) || Object.keys(known).length >= MAX_SCENARIOS)) {
+    throw Object.assign(new Error('invalid scenario'), { code: 'BAD_INPUT' });
+  }
+  const base = store.DEFAULT_SCENARIOS.balanced;
+  const def = pickTyped(raw, base);
+  const weights = pickTyped(raw?.weights, base.weights);
   const saved = store.update((s) => {
-    const existing = s.scenarios[id] ?? store.DEFAULT_SCENARIOS.balanced;
+    const existing = isNew ? base : s.scenarios[id];
     const merged: store.ScenarioDef = {
       name: def.name ?? existing.name,
       icon: def.icon ?? existing.icon,
-      weights: { ...existing.weights, ...(def.weights ?? {}) },
+      weights: { ...existing.weights, ...weights },
       reserve: clamp(def.reserve ?? existing.reserve, 0, 100),
       dynReserve: def.dynReserve ?? existing.dynReserve,
       gridCharge: def.gridCharge ?? existing.gridCharge,

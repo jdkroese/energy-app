@@ -75,6 +75,7 @@ export async function sendPush(
         await webpush.sendNotification(
           { endpoint: sub.endpoint, keys: sub.keys },
           payload,
+          { timeout: 10_000 }, // a silent push service must not hold up the alert run
         );
         delivered++;
       } catch (e) {

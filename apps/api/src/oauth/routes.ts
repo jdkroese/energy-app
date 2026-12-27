@@ -5,6 +5,7 @@
 // Mounted BEFORE the global requireAuth: the protocol endpoints are public by design; the
 // consent + settings endpoints apply the session middleware themselves (admin only).
 
+import { limitAddress } from '../security/http';
 import express, { Router } from 'express';
 import type { Request, Response } from 'express';
 import { config } from '../config';
@@ -110,7 +111,7 @@ export function oauthRouter(): Router {
 
   // ---- dynamic client registration (redirect-URI allowlist) ----
   r.post('/api/oauth/register', (req: Request, res: Response) => {
-    if (rateLimited(`oauth-register:${clientIp(req)}`, 10, 60 * 60 * 1000)) {
+    if (rateLimited(`oauth-register:${limitAddress(clientIp(req))}`, 10, 60 * 60 * 1000)) {
       return oauthJson(res, 429, { error: 'temporarily_unavailable', error_description: 'Too many registrations' });
     }
     try {
@@ -202,7 +203,7 @@ export function oauthRouter(): Router {
   // ---- token + revoke ----
   const form = express.urlencoded({ extended: false, limit: '16kb' });
   r.post('/api/oauth/token', form, (req: Request, res: Response) => {
-    if (rateLimited(`oauth-token:${clientIp(req)}`, 30, 60_000)) {
+    if (rateLimited(`oauth-token:${limitAddress(clientIp(req))}`, 30, 60_000)) {
       return oauthJson(res, 429, { error: 'temporarily_unavailable', error_description: 'Too many token requests' });
     }
     try {
@@ -220,7 +221,7 @@ export function oauthRouter(): Router {
   });
 
   r.post('/api/oauth/revoke', form, (req: Request, res: Response) => {
-    if (rateLimited(`oauth-revoke:${clientIp(req)}`, 30, 60_000)) return oauthJson(res, 429, { error: 'temporarily_unavailable' });
+    if (rateLimited(`oauth-revoke:${limitAddress(clientIp(req))}`, 30, 60_000)) return oauthJson(res, 429, { error: 'temporarily_unavailable' });
     revokeToken((req.body ?? {}).token);
     oauthJson(res, 200, {});
   });
