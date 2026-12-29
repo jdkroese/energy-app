@@ -474,6 +474,41 @@ async function getConnection(entry: LocalDeviceEntry): Promise<TuyaDevice> {
   return dev;
 }
 
+// Command bytes of a reply to a status query (v3.3 / v3.4). An unsolicited push is 8 (STATUS).
+const QUERY_REPLY_CMDS = new Set([10, 16]);
+
+/** The part of a tuyapi device queryStatus() needs — narrow so tests can pass a fake. */
+export interface QueryableDevice {
+  get(options: { schema: true }): Promise<unknown>;
+  on(event: 'data', listener: (payload: unknown, cmd: number) => void): unknown;
+  removeListener(event: 'data', listener: (payload: unknown, cmd: number) => void): unknown;
+}
+
+/** Full status read that matches the reply by COMMAND, not only by sequence number.
+ *  tuyapi resolves get() solely when the reply carries our own sequence number, but a v3.4
+ *  device numbers every packet it sends: one command yields an ack AND a status push (and a
+ *  wall-switch press yields a push), so its counter runs ahead of ours and every later reply on
+ *  that connection was dropped — the read timed out and the light showed offline after each
+ *  command. get() is still raced, for its error-string fallback. Exported for tests. */
+export async function queryStatus(dev: QueryableDevice, timeoutMs: number): Promise<unknown> {
+  let listener: (payload: unknown, cmd: number) => void = () => {};
+  const reply = new Promise<unknown>((resolve) => {
+    listener = (payload, cmd) => {
+      if (QUERY_REPLY_CMDS.has(cmd) && payload && typeof payload === 'object' && 'dps' in payload) resolve(payload);
+    };
+  });
+  dev.on('data', listener);
+  try {
+    return await withTimeout(Promise.race([reply, dev.get({ schema: true })]), timeoutMs, 'tuya-local: read timeout');
+  } finally {
+    dev.removeListener('data', listener);
+    // tuyapi never drops the resolver of a reply it failed to match; on a long-lived connection
+    // those would pile up with every poll. Concurrent reads don't need them (see `reply`).
+    const internals = dev as { _resolvers?: Record<string, unknown> };
+    if (internals._resolvers) internals._resolvers = {};
+  }
+}
+
 // ---- Native v3.5 (AES-GCM) transport ---------------------------------------------------
 // tuyapi@7 (used for 3.3/3.4 above) has no AES-GCM support at all, so v3.5 devices need a
 // purpose-built client. Ported from tinytuya (jasonacox/tinytuya, read from source
@@ -939,7 +974,7 @@ export async function readStatus(id: string): Promise<Record<string, unknown>> {
       dps = await withTimeout(sess.getStatus(), RESPONSE_TIMEOUT_MS, 'tuya-local: read timeout');
     } else {
       const dev = await getConnection(entry);
-      const data = await withTimeout(dev.get({ schema: true }), RESPONSE_TIMEOUT_MS, 'tuya-local: read timeout');
+      const data = await queryStatus(dev as unknown as QueryableDevice, RESPONSE_TIMEOUT_MS);
       dps =
         data && typeof data === 'object' && 'dps' in (data as object)
           ? (((data as { dps?: unknown }).dps as Record<string, unknown> | undefined) ?? {})
